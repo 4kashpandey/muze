@@ -1,12 +1,15 @@
 # muze. — Real-Time Synchronized Music Lounge Platform
 
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-muze--7qo0.onrender.com-brightgreen?logo=render&logoColor=white)](https://muze-7qo0.onrender.com)
 [![Muze Continuous Integration](https://github.com/4kashpandey/muze/actions/workflows/ci.yml/badge.svg)](https://github.com/4kashpandey/muze/actions/workflows/ci.yml)
 ![Java](https://img.shields.io/badge/Java-21%20(Virtual%20Threads)-ED8B00?logo=openjdk&logoColor=white)
 ![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.1.2-6DB33F?logo=springboot&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Multi--Stage-2496ED?logo=docker&logoColor=white)
 
-**muze.** is a real-time, multi-user synchronized audio listening platform built with **Java 21 (Project Loom Virtual Threads)** and **Spring Boot**. Hosts create public or private listening lounges, discover and stream music via the decentralized **Audius** network, and synchronize playback across heterogeneous client devices using **Cristian's Clock Calibration**, **Dead-Reckoning Anchor Timelines**, and a **Closed-Loop Proportional Drift Engine**.
+> **Live App:** **[https://muze-7qo0.onrender.com](https://muze-7qo0.onrender.com)** *(Hosted on Render Free Tier + Neon PostgreSQL — first request after 15 mins of inactivity takes ~30–50s to wake up.)*
+
+**muze.** is a real-time, multi-user synchronized music lounge built with **Java 21 (Virtual Threads)** and **Spring Boot**. Hosts can create public or private rooms, search and stream tracks via **Audius**, and keep all connected browsers/phones in sync using **Cristian's clock calibration**, an **anchor-based timeline**, and client-side drift correction.
 
 ---
 
@@ -20,19 +23,19 @@
 - [REST API & WebSocket Protocol](#rest-api--websocket-protocol)
 - [Getting Started](#getting-started)
 - [Testing & CI/CD](#testing--cicd)
-- [Known Trade-offs & Future Roadmap](#known-trade-offs--future-roadmap)
+- [Known Limitations & Next Improvements](#known-limitations--next-improvements)
 
 ---
 
 ## Core Engineering Highlights
 
-- **Authoritative Anchor Timeline (Dead-Reckoning):** Instead of polling playback position every 100ms, the server maintains an immutable `AnchorTimeline` record and broadcasts discrete state transitions (`PLAY`, `PAUSE`, `SEEK`, `SELECT_TRACK`) with an `epochSequence` counter. Clients extrapolate exact position locally.
-- **Cristian's Clock Calibration with Jitter Rejection:** On connection (and every 30s), clients send a burst of 5 `CLOCK_SYNC_REQUEST` probes spaced 100ms apart, select the minimum-RTT sample to filter asymmetric network spikes, and compute clock offset $\theta$.
-- **Closed-Loop Proportional Drift Correction:** Every 300ms, listeners evaluate $|\Delta|$ between local `<audio>.currentTime` and virtual server target time, applying psychoacoustic thresholds (`< 50ms` in-sync, `50–200ms` at `1.03x`/`0.97x`, `200–400ms` at `1.05x`/`0.95x`, `> 400ms` hard snap with a 3s cooldown).
-- **Slow-Consumer Backpressure Protection:** `SessionRegistry` wraps registered `WebSocketSession` instances in Spring's `ConcurrentWebSocketSessionDecorator` capped at a **256 KB** send buffer and **5,000 ms** send timeout, routing both `broadcastToRoom` and registered `sendToSession` calls through the decorator to prevent stalled clients from exhausting heap or colliding on concurrent sends.
-- **Zero-Egress Cloud Audio Streaming:** `AudiusService` proxies search, trending discovery, and single-track lookups (with a 15-minute in-memory TTL cache) while audio bytes stream directly from decentralized Audius IPFS/CDN nodes to client browsers.
-- **Automatic Leader Election & Room Hygiene:** If a host disconnects, `Room.removeParticipant()` promotes the earliest-joined participant flagged `!isGuest` to `HOST` (never guests) and prevents duplicate usernames from evicting active hosts. Rooms with zero `!isGuest` participants remaining are automatically pruned and broadcast `ROOM_CLOSED`.
-- **Stateless JWT Security & Dual-Profile Persistence:** HMAC-SHA256 JWTs (`jjwt`), BCrypt password hashing (cost factor 12), persistent local H2 file storage (`MODE=PostgreSQL`), and production PostgreSQL 16 orchestration.
+- **Anchor-Based Timeline:** Instead of polling playback position every 100ms, the server stores an immutable `AnchorTimeline` snapshot and broadcasts only state transitions (`PLAY`, `PAUSE`, `SEEK`, `SELECT_TRACK`) with an `epochSequence` counter. Clients calculate the current track position locally.
+- **Cristian's Clock Calibration:** On connection (and every 30s), clients send 5 `CLOCK_SYNC_REQUEST` probes spaced 100ms apart, pick the lowest-RTT sample to filter network spikes, and compute the server clock offset $\theta$.
+- **Client Drift Correction:** Every 300ms, listeners compare local `<audio>.currentTime` against the expected server position (`< 50ms` no change, `50–200ms` nudged at `1.03x`/`0.97x`, `200–400ms` nudged at `1.05x`/`0.95x`, `> 400ms` hard seek with a 3s cooldown).
+- **WebSocket Backpressure Protection:** `SessionRegistry` wraps registered `WebSocketSession` instances in Spring's `ConcurrentWebSocketSessionDecorator` (**256 KB** send buffer cap, **5,000 ms** send timeout) and routes both `broadcastToRoom` and registered `sendToSession` calls through it so slow clients cannot crash the server or collide on concurrent sends.
+- **Direct Cloud Streaming via Audius:** `AudiusService` handles search, trending tracks, and metadata lookups (with a 15-minute in-memory TTL cache) while audio streams directly from Audius CDN nodes to client browsers without passing audio bytes through this server.
+- **Automatic Host Failover & Room Cleanup:** If a host leaves, `Room.removeParticipant()` promotes the earliest-joined participant flagged `!isGuest` to `HOST` (never guests) and prevents duplicate usernames from evicting active hosts. Rooms with zero `!isGuest` participants remaining are automatically removed and broadcast `ROOM_CLOSED`.
+- **Stateless JWT Auth & Multi-Profile DB:** HMAC-SHA256 JWTs (`jjwt`), BCrypt password hashing (cost 12), local H2 file storage for dev, and PostgreSQL (`prod` profile on Render + Neon).
 
 ---
 
@@ -129,11 +132,11 @@ sequenceDiagram
 
 | Engineering Challenge | Solution in `muze` | Implementation |
 | :--- | :--- | :--- |
-| **Timeline Race Conditions** | Lock-free Compare-And-Swap (`AtomicReference.updateAndGet`) with monotonic `epochSequence` | [Room.java](src/main/java/com/muze/domain/model/Room.java), [AnchorTimeline.java](src/main/java/com/muze/domain/model/AnchorTimeline.java) |
+| **Timeline Updates** | Atomic state swaps (`AtomicReference.updateAndGet`) with monotonic `epochSequence` | [Room.java](src/main/java/com/muze/domain/model/Room.java), [AnchorTimeline.java](src/main/java/com/muze/domain/model/AnchorTimeline.java) |
 | **Slow Consumer OOM & Frame Collision** | Bounded session decorator (**256 KB** buffer limit, **5,000 ms** send timeout) | [SessionRegistry.java](src/main/java/com/muze/websocket/SessionRegistry.java) |
-| **Concurrent Broadcast Iteration** | `ConcurrentHashMap` for rooms/participants + `CopyOnWriteArraySet` / `CopyOnWriteArrayList` for session sets and FIFO queue | [SessionRegistry.java](src/main/java/com/muze/websocket/SessionRegistry.java), [Room.java](src/main/java/com/muze/domain/model/Room.java) |
-| **Host Disconnect / Orphaned Rooms** | Synchronized leader election promoting earliest-joined non-guest participant; guest-only rooms auto-prune and send `ROOM_CLOSED` | [Room.java](src/main/java/com/muze/domain/model/Room.java), [MuzeWebSocketHandler.java](src/main/java/com/muze/websocket/MuzeWebSocketHandler.java) |
-| **High-Concurrency I/O Scaling** | Java 21 Virtual Threads (`spring.threads.virtual.enabled=true`) + Generational ZGC in container runtime | [application.yml](src/main/resources/application.yml), [Dockerfile](Dockerfile) |
+| **Concurrent Broadcasts & Queue** | `ConcurrentHashMap` for rooms/participants + `CopyOnWriteArraySet` / `CopyOnWriteArrayList` for sessions and queue | [SessionRegistry.java](src/main/java/com/muze/websocket/SessionRegistry.java), [Room.java](src/main/java/com/muze/domain/model/Room.java) |
+| **Host Disconnect / Orphaned Rooms** | Synchronized failover promoting earliest-joined non-guest participant; guest-only rooms auto-close with `ROOM_CLOSED` | [Room.java](src/main/java/com/muze/domain/model/Room.java), [MuzeWebSocketHandler.java](src/main/java/com/muze/websocket/MuzeWebSocketHandler.java) |
+| **Concurrency & Container RAM** | Java 21 Virtual Threads (`spring.threads.virtual.enabled=true`) + G1GC (`-XX:MaxRAMPercentage=65.0`) tuned for 512 MB containers | [application.yml](src/main/resources/application.yml), [Dockerfile](Dockerfile) |
 | **External API Rate Limiting** | In-memory 15-minute TTL cache on search queries (`500` entries) and tracks (`1000` entries) with 4s/6s HTTP timeouts | [AudiusService.java](src/main/java/com/muze/service/audius/AudiusService.java) |
 | **Password & Token Security** | Salted BCrypt (`strength=12`) + stateless HMAC-SHA256 JWT (`24h` expiry) validated via `OncePerRequestFilter` | [AuthService.java](src/main/java/com/muze/service/security/AuthService.java), [JwtService.java](src/main/java/com/muze/service/security/JwtService.java) |
 
@@ -285,13 +288,11 @@ Every push or pull request to `main` runs [`.github/workflows/ci.yml`](.github/w
 
 ---
 
-## Known Trade-offs & Future Roadmap
+## Known Limitations & Next Improvements
 
-- **Single-Node Room State:** Active rooms and WebSocket sessions currently reside in-memory (`InMemoryRoomRepository` + `SessionRegistry`). Scaling horizontally across multiple backend instances behind a load balancer requires replacing/augmenting this with **Redis Pub/Sub** for cross-node WebSocket fan-out and externalized room state.
-- **WebSocket Identity & Private Room Enforcement:** `MuzeHandshakeInterceptor` currently accepts `roomId`, `userId`, `username`, and `isGuest` query parameters without verifying a JWT or enforcing `/verify` passcodes at WebSocket upgrade time. Registered-member identity (`!isGuest`) and private-room access control are therefore UI-enforced today and will be moved to server-side handshake enforcement via signed JWT / join tokens.
-- **Discrete-Jump Audio Buffering:** Because audio streams directly from decentralized Audius CDN nodes, initial chunk buffering (`ReadyState < 3`) can differ across client devices before the closed-loop drift engine converges playback.
-- **Planned Enhancements:**
-  - Server-side JWT verification and private-room join-token enforcement on `/ws` handshake
-  - Redis Pub/Sub adapter for multi-instance horizontal scaling
-  - Dedicated `RoomServiceTest` and `RoomControllerTest` integration coverage
-  - Cloud deployment with managed PostgreSQL and TLS WebSocket (`wss://`) termination
+- **Single-Instance Room State:** Active rooms and WebSocket sessions are kept in memory on a single server instance (`InMemoryRoomRepository` + `SessionRegistry`). Running multiple backend replicas behind a load balancer would require adding an external message broker (such as Redis Pub/Sub) to share room state and broadcasts across instances.
+- **WebSocket Identity & Private Room Access:** `MuzeHandshakeInterceptor` accepts `roomId`, `userId`, `username`, and `isGuest` query parameters without verifying a JWT or enforcing `/verify` passcodes during the WebSocket upgrade itself. Private-room passcodes and registered-member status are currently UI-checked and planned for server-side handshake enforcement.
+- **External Stream Buffering:** Because tracks stream directly from decentralized Audius nodes, initial buffering latency can vary across devices before the client drift loop pulls playback back into sync.
+- **Next Improvements:**
+  - Server-side JWT and private-room passcode enforcement on `/ws` handshake
+  - Unit and integration tests for `RoomService`, `RoomController`, and WebSocket flows
