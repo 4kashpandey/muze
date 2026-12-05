@@ -1,0 +1,57 @@
+name: Muze Continuous Integration
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+jobs:
+  # ============================================================================
+  # Job 1: Build & Run Automated JUnit 5 Test Suite
+  # ============================================================================
+  test:
+    name: Build & Run Test Suite
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21 (Eclipse Temurin)
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Grant execute permission to Maven Wrapper
+        run: chmod +x mvnw
+
+      - name: Run Test Suite
+        run: ./mvnw clean test --batch-mode
+
+  # ============================================================================
+  # Job 2: Verify Multi-Stage Docker Container Build
+  # ============================================================================
+  docker-verify:
+    name: Verify Multi-Stage Docker Build
+    needs: test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Production Docker Image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: ./Dockerfile
+          push: false
+          tags: muze-server:ci-test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
