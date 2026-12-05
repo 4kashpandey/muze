@@ -99,14 +99,19 @@ public class SessionRegistry {
     }
 
     public void sendToSession(WebSocketSession session, MuzeMessage message) {
-        if (!session.isOpen()) {
+        if (session == null) {
+            return;
+        }
+        SessionInfo info = sessionMap.get(session.getId());
+        WebSocketSession target = (info != null) ? info.session() : session;
+        if (!target.isOpen()) {
             return;
         }
         try {
             String json = objectMapper.writeValueAsString(message);
-            sendMessageSafely(session, new TextMessage(json));
+            sendMessageSafely(target, new TextMessage(json));
         } catch (IOException e) {
-            log.error("Failed to send direct message to session {}: {}", session.getId(), e.getMessage());
+            log.error("Failed to send direct message to session {}: {}", target.getId(), e.getMessage());
         }
     }
 

@@ -155,4 +155,18 @@ class RoomTest {
         Optional<QueuedTrack> dequeued = room.dequeueNextTrack(System.currentTimeMillis());
         assertTrue(dequeued.isEmpty());
     }
+
+    @Test
+    @DisplayName("Different userId with same username as HOST must not evict HOST or gain authority")
+    void testDuplicateUsernameDoesNotEvictHost() {
+        Room room = new Room("RM123", "Chill Vibes", "usr_1", "Alex", "trk_01");
+
+        Participant impersonator = room.addParticipant("usr_2", "Alex", false);
+
+        assertEquals("usr_1", room.getHostUserId());
+        assertTrue(room.getParticipant("usr_1").isPresent());
+        assertEquals(ParticipantRole.HOST, room.getParticipant("usr_1").get().role());
+        assertEquals(ParticipantRole.LISTENER, impersonator.role());
+        assertFalse(room.hasPlaybackAuthority("usr_2"));
+    }
 }

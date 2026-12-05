@@ -163,14 +163,12 @@ public class Room {
 
     /**
      * Adds or updates a participant joining the room.
-     * Prevents duplicate instances of the same user by username/userId.
+     * Replaces any stale session entry for the same userId (e.g. tab refresh) without evicting other users.
      * If the room already has an active HOST, any returning or new participant joins as a LISTENER only.
      */
     public synchronized Participant addParticipant(String userId, String username, boolean isGuest) {
-        // Remove any stale participant with matching username or same userId to eliminate duplicate ghosts
-        participants.entrySet().removeIf(e ->
-                e.getKey().equals(userId) || (username != null && e.getValue().username().equalsIgnoreCase(username))
-        );
+        // Remove stale session entry only for the exact same userId so duplicate usernames cannot evict active participants
+        participants.remove(userId);
 
         // Check if an active host is already present in the room
         boolean hasActiveHost = hostUserId != null && participants.containsKey(hostUserId)
