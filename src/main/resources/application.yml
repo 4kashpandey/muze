@@ -1,5 +1,5 @@
 server:
-  port: 8080
+  port: ${PORT:8080}
   compression:
     enabled: true
     mime-types: text/html,text/xml,text/plain,text/css,text/javascript,application/javascript,application/json
@@ -76,7 +76,7 @@ spring:
     activate:
       on-profile: prod
   datasource:
-    url: ${DATABASE_URL:${SPRING_DATASOURCE_URL:jdbc:postgresql://postgres:5432/muzedb}}
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://postgres:5432/muzedb}
     driver-class-name: org.postgresql.Driver
     username: ${SPRING_DATASOURCE_USERNAME:muze}
     password: ${SPRING_DATASOURCE_PASSWORD:muze}
