@@ -156,35 +156,21 @@ class AudioDriftEngine {
         const absDelta = Math.abs(delta);
 
         if (absDelta < 50) {
-            // Zone 1: Sub-50ms -> Perceptually aligned, zero correction needed
             this.syncState = 'IN_SYNC';
             if (this.audio.playbackRate !== 1.0) {
                 this.audio.playbackRate = 1.0;
             }
+        } else if (absDelta <= 200) {
+            // Zone 2a: 50ms - 200ms -> Fine tempo nudge (1.03x / 0.97x)
+            this.syncState = 'SOFT_NUDGE';
+            this.audio.playbackRate = (delta < 0) ? 1.03 : 0.97;
+            this.driftCorrectionCount++;
         } else if (absDelta <= 400) {
-            // Zone 2: 50ms - 400ms -> Gentle pitch-preserving tempo nudge (smooth, NO audio chops)
+            // Zone 2b: 200ms - 400ms -> Stronger proportional catch-up (1.05x / 0.95x)
             this.syncState = 'SOFT_NUDGE';
-            if (delta < 0) {
-                // Audio lagging -> gently speed up (1.05x)
-                this.audio.playbackRate = 1.05;
-            } else {
-                // Audio leading -> gently slow down (0.95x)
-                this.audio.playbackRate = 0.95;
-            }
+            this.audio.playbackRate = (delta < 0) ? 1.05 : 0.95;
             this.driftCorrectionCount++;
-        }
-        else if (absDelta <= 200) {
-            // Zone 2: 50ms - 400ms -> Gentle pitch-preserving tempo nudge (smooth, NO audio chops)
-            this.syncState = 'SOFT_NUDGE';
-            if (delta < 0) {
-                // Audio lagging -> gently speed up (1.03x)
-                this.audio.playbackRate = 1.03;
-            } else {
-                // Audio leading -> gently slow down (0.93x)
-                this.audio.playbackRate = 0.97;
-            }
-            this.driftCorrectionCount++;
-        }else {
+        } else {
             // Zone 3: > 400ms -> True desync: Hard Snap seek with 3-second cooldown
             const now = Date.now();
             if (now - this.lastHardSnapTime > 3000) {

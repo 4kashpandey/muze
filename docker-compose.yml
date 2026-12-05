@@ -7,9 +7,9 @@ services:
     container_name: muze-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_DB: muzedb
-      POSTGRES_USER: muze
-      POSTGRES_PASSWORD: muze_secure_password_2026
+      POSTGRES_DB: ${POSTGRES_DB:-muzedb}
+      POSTGRES_USER: ${POSTGRES_USER:-muze}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_local_dev_pw}
     ports:
       - "5432:5432"
     volumes:
@@ -38,10 +38,10 @@ services:
       - "8080:8080"
     environment:
       SPRING_PROFILES_ACTIVE: prod
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/muzedb
-      SPRING_DATASOURCE_USERNAME: muze
-      SPRING_DATASOURCE_PASSWORD: muze_secure_password_2026
-      JWT_SECRET: muze-production-ultra-secure-jwt-signing-key-32bytes!
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-muzedb}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-muze}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-change_me_local_dev_pw}
+      JWT_SECRET: ${JWT_SECRET:-replace-with-a-random-32-plus-char-production-secret}
     networks:
       - muze-network
 

@@ -35,6 +35,9 @@ build/
 .env
 *.env.local
 
+# Local H2 runtime database files
+data/
+
 # Build & Dependencies
 target/
 *.class

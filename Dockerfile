@@ -20,8 +20,11 @@ FROM eclipse-temurin:21-jre-jammy
 
 WORKDIR /app
 
-# Security Best Practice: Create a non-root unprivileged user and group
-RUN groupadd -g 1001 muze && \
+# Install curl for container HEALTHCHECK and create non-root unprivileged user
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends curl && \
+    rm -rf /var/lib/apt/lists/* && \
+    groupadd -g 1001 muze && \
     useradd -u 1001 -g muze -s /bin/bash -m muze
 
 # Copy only the compiled JAR artifact from the builder stage
