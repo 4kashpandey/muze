@@ -1,5 +1,10 @@
 package com.muze.websocket;
 
+import com.muze.domain.model.Room;
+import com.muze.service.RoomService;
+import com.muze.service.security.JwtService;
+import io.jsonwebtoken.Claims;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.server.ServerHttpRequest;
 import org.springframework.http.server.ServerHttpResponse;
 import org.springframework.http.server.ServletServerHttpRequest;
@@ -8,6 +13,7 @@ import org.springframework.web.socket.WebSocketHandler;
 import org.springframework.web.socket.server.HandshakeInterceptor;
 
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 @Component
@@ -18,6 +24,14 @@ public class MuzeHandshakeInterceptor implements HandshakeInterceptor {
     public static final String ATTR_USERNAME = "username";
     public static final String ATTR_IS_GUEST = "isGuest";
 
+    private final RoomService roomService;
+    private final JwtService jwtService;
+
+    public MuzeHandshakeInterceptor(RoomService roomService, JwtService jwtService) {
+        this.roomService = roomService;
+        this.jwtService = jwtService;
+    }
+
     @Override
     public boolean beforeHandshake(
             ServerHttpRequest request,
@@ -27,13 +41,42 @@ public class MuzeHandshakeInterceptor implements HandshakeInterceptor {
     ) {
         if (request instanceof ServletServerHttpRequest servletRequest) {
             var req = servletRequest.getServletRequest();
-            String roomId = req.getParameter("roomId");
+            String rawRoomId = req.getParameter("roomId");
+            if (rawRoomId == null || rawRoomId.isBlank()) {
+                response.setStatusCode(HttpStatus.BAD_REQUEST);
+                return false;
+            }
+
+            String roomId = rawRoomId.trim().toUpperCase();
+            Optional<Room> roomOpt = roomService.getRoom(roomId);
+            if (roomOpt.isEmpty()) {
+                response.setStatusCode(HttpStatus.NOT_FOUND);
+                return false;
+            }
+
+            Room room = roomOpt.get();
+            String passcode = req.getParameter("passcode");
+            if (!room.isPublic() && !room.verifyPasscode(passcode)) {
+                response.setStatusCode(HttpStatus.FORBIDDEN);
+                return false;
+            }
+
             String userId = req.getParameter("userId");
             String username = req.getParameter("username");
-            String isGuestParam = req.getParameter("isGuest");
+            String token = req.getParameter("token");
 
-            if (roomId == null || roomId.isBlank()) {
-                return false; // Room ID is strictly required to establish sync session
+            boolean isGuest = true;
+            Optional<Claims> claimsOpt = jwtService.parseAndValidateToken(token);
+            if (claimsOpt.isPresent()) {
+                Claims claims = claimsOpt.get();
+                isGuest = false;
+                if (claims.getSubject() != null && !claims.getSubject().isBlank()) {
+                    username = claims.getSubject();
+                }
+                String jwtUserId = claims.get("userId", String.class);
+                if (jwtUserId != null && !jwtUserId.isBlank()) {
+                    userId = jwtUserId;
+                }
             }
 
             if (userId == null || userId.isBlank()) {
@@ -43,9 +86,7 @@ public class MuzeHandshakeInterceptor implements HandshakeInterceptor {
                 username = "Guest-" + UUID.randomUUID().toString().substring(0, 4);
             }
 
-            boolean isGuest = "true".equalsIgnoreCase(isGuestParam) || username.startsWith("Guest-");
-
-            attributes.put(ATTR_ROOM_ID, roomId.trim().toUpperCase());
+            attributes.put(ATTR_ROOM_ID, roomId);
             attributes.put(ATTR_USER_ID, userId.trim());
             attributes.put(ATTR_USERNAME, username.trim());
             attributes.put(ATTR_IS_GUEST, isGuest);
@@ -63,4 +104,3 @@ public class MuzeHandshakeInterceptor implements HandshakeInterceptor {
         // Handshake complete
     }
 }
-

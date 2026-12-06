@@ -23,6 +23,7 @@ import java.util.Optional;
 @Component
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
+    public static final String ATTR_AUTHENTICATED_USER_ID = "authenticatedUserId";
     private static final String AUTHORIZATION_HEADER = "Authorization";
     private static final String BEARER_PREFIX = "Bearer ";
 
@@ -50,6 +51,10 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 String role = claims.get("role", String.class);
                 if (role == null || role.isBlank()) {
                     role = "ROLE_USER";
+                }
+                String userId = claims.get("userId", String.class);
+                if (userId != null && !userId.isBlank()) {
+                    request.setAttribute(ATTR_AUTHENTICATED_USER_ID, userId.trim());
                 }
 
                 UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(
