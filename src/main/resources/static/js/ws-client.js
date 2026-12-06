@@ -12,6 +12,7 @@ class MuzeWebSocketClient {
         this.passcode = passcode;
         this.socket = null;
         this.heartbeatTimer = null;
+        this.reconnectTimer = null;
         this.handlers = {
             onOpen: [],
             onClose: [],
@@ -44,15 +45,19 @@ class MuzeWebSocketClient {
         if (this.passcode) params.set('passcode', this.passcode);
 
         const url = `${protocol}//${host}/ws?${params.toString()}`;
-        this.socket = new WebSocket(url);
+        const safeLogUrl = `${protocol}//${host}/ws?roomId=${encodeURIComponent(this.roomId)}`;
+        const currentSocket = new WebSocket(url);
+        this.socket = currentSocket;
 
-        this.socket.onopen = () => {
-            console.log('Muze WebSocket connected:', url);
+        currentSocket.onopen = () => {
+            if (this.socket !== currentSocket) return;
+            console.log('Muze WebSocket connected:', safeLogUrl);
             this.startHeartbeat();
             this.emit('onOpen');
         };
 
-        this.socket.onmessage = (event) => {
+        currentSocket.onmessage = (event) => {
+            if (this.socket !== currentSocket) return;
             try {
                 const msg = JSON.parse(event.data);
                 this.routeMessage(msg);
@@ -61,20 +66,41 @@ class MuzeWebSocketClient {
             }
         };
 
-        this.socket.onclose = (event) => {
+        currentSocket.onclose = async (event) => {
+            if (this.socket !== currentSocket) return;
             console.warn('Muze WebSocket disconnected:', event.code, event.reason);
             this.stopHeartbeat();
             this.emit('onClose', event);
 
+            if (!this.shouldReconnect) {
+                return;
+            }
+
+            try {
+                const res = await fetch(`/api/v1/rooms/${encodeURIComponent(this.roomId)}`);
+                if (!this.shouldReconnect) return;
+                if (res.status === 404) {
+                    this.shouldReconnect = false;
+                    this.emit('onRoomClosed', 'This room no longer exists or has ended.');
+                    return;
+                }
+            } catch (e) {
+                // Transient network outage; fall through to scheduled retry
+            }
+
             if (this.shouldReconnect) {
-                setTimeout(() => {
-                    console.log('Attempting WebSocket reconnect...');
-                    this.connect();
+                clearTimeout(this.reconnectTimer);
+                this.reconnectTimer = setTimeout(() => {
+                    if (this.shouldReconnect) {
+                        console.log('Attempting WebSocket reconnect...');
+                        this.connect();
+                    }
                 }, 2000);
             }
         };
 
-        this.socket.onerror = (error) => {
+        currentSocket.onerror = (error) => {
+            if (this.socket !== currentSocket) return;
             console.error('Muze WebSocket error:', error);
             this.emit('onError', error);
         };
@@ -161,6 +187,8 @@ class MuzeWebSocketClient {
 
     disconnect() {
         this.shouldReconnect = false;
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
         this.stopHeartbeat();
         if (this.socket) {
             this.socket.close();

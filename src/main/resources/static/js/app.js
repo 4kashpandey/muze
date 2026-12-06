@@ -25,6 +25,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let isScrubbing = false;
     let searchDebounceTimer = null;
     let pendingPrivateRoomId = null;
+    let joinRequestSeq = 0;
 
     // Muze Vinyl Record Artwork Placeholder
     const DEFAULT_VINYL_ARTWORK = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 24 24'><circle cx='12' cy='12' r='11' fill='%231B1F1D'/><circle cx='12' cy='12' r='7.5' fill='none' stroke='%232A302C' stroke-width='0.75'/><circle cx='12' cy='12' r='4' fill='%23D8B0C7'/><circle cx='12' cy='12' r='1.2' fill='%230F1110'/></svg>";
@@ -470,7 +471,8 @@ document.addEventListener('DOMContentLoaded', () => {
             joinBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 if (isPublic) {
-                    initiateJoinRoom(room.roomId);
+                    currentUser.isPublic = true;
+                    initiateJoinRoom(room.roomId, null);
                 } else {
                     promptPasscodeForRoom(room.roomId);
                 }
@@ -479,7 +481,8 @@ document.addEventListener('DOMContentLoaded', () => {
             // Card click also initiates join if public
             strip.addEventListener('click', () => {
                 if (isPublic) {
-                    initiateJoinRoom(room.roomId);
+                    currentUser.isPublic = true;
+                    initiateJoinRoom(room.roomId, null);
                 } else {
                     promptPasscodeForRoom(room.roomId);
                 }
@@ -497,9 +500,13 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
+        const mySeq = ++joinRequestSeq;
         btnDirectJoin.disabled = true;
         try {
             const res = await fetch(`/api/v1/rooms/${encodeURIComponent(code)}`);
+            if (mySeq !== joinRequestSeq) {
+                return;
+            }
             if (res.status === 404) {
                 alert('Room not found. Please check the code and try again.');
                 return;
@@ -509,6 +516,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 return;
             }
             const room = await res.json();
+            if (mySeq !== joinRequestSeq) {
+                return;
+            }
             if (room.isPublic === false) {
                 promptPasscodeForRoom(code);
             } else {
@@ -516,7 +526,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 initiateJoinRoom(code, null);
             }
         } catch (e) {
-            alert('Network error: ' + e.message);
+            if (mySeq === joinRequestSeq) {
+                alert('Network error: ' + e.message);
+            }
         } finally {
             btnDirectJoin.disabled = false;
         }
@@ -595,6 +607,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // --- Private Room Passcode Verification ---
     function promptPasscodeForRoom(roomId) {
+        joinRequestSeq++;
         pendingPrivateRoomId = roomId;
         inputPromptPasscode.value = '';
         passcodeErrorMsg.classList.add('hidden');
@@ -638,6 +651,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     function initiateJoinRoom(roomId, passcode = null) {
+        joinRequestSeq++;
         currentUser.roomId = roomId;
         currentUser.roomPasscode = passcode;
         currentUser.role = 'LISTENER';
@@ -658,11 +672,18 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }
         currentUser.roomId = null;
+        currentUser.roomPasscode = null;
+        currentUser.isPublic = true;
         switchView('rooms');
         fetchActiveRooms();
     });
 
     function startSession() {
+        joinRequestSeq++;
+        if (wsClient) {
+            wsClient.disconnect();
+            wsClient = null;
+        }
         switchView('player');
 
         displayRoomId.textContent = currentUser.roomId;

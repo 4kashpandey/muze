@@ -2,9 +2,11 @@ package com.muze.web;
 
 import com.muze.domain.model.Room;
 import com.muze.service.RoomService;
+import com.muze.service.security.JwtAuthenticationFilter;
 import com.muze.web.dto.ActiveRoomSummaryDto;
 import com.muze.web.dto.CreateRoomRequest;
 import com.muze.web.dto.RoomResponse;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -29,17 +31,36 @@ public class RoomController {
     @PostMapping
     public ResponseEntity<Map<String, Object>> createRoom(
             @Valid @RequestBody CreateRoomRequest request,
-            Authentication authentication
+            Authentication authentication,
+            HttpServletRequest httpRequest
     ) {
-        String effectiveUsername = (authentication != null && authentication.isAuthenticated() && !"anonymousUser".equals(authentication.getPrincipal()))
+        boolean isAuthenticated = authentication != null
+                && authentication.isAuthenticated()
+                && !"anonymousUser".equals(authentication.getPrincipal());
+
+        String effectiveUsername = isAuthenticated
                 ? authentication.getName()
                 : request.username();
 
-        String userId = (request.userId() != null && !request.userId().isBlank())
-                ? request.userId().trim()
-                : "usr_" + UUID.randomUUID().toString().substring(0, 8);
+        Object signedUserIdAttr = httpRequest != null
+                ? httpRequest.getAttribute(JwtAuthenticationFilter.ATTR_AUTHENTICATED_USER_ID)
+                : null;
+
+        String userId;
+        if (isAuthenticated && signedUserIdAttr instanceof String signedUserId && !signedUserId.isBlank()) {
+            userId = signedUserId.trim();
+        } else if (request.userId() != null && !request.userId().isBlank()) {
+            userId = request.userId().trim();
+        } else {
+            userId = "usr_" + UUID.randomUUID().toString().substring(0, 8);
+        }
 
         boolean isPublic = (request.isPublic() == null) || request.isPublic();
+        if (!isPublic && (request.passcode() == null || request.passcode().isBlank())) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "error", "Passcode is required when creating a private room."
+            ));
+        }
 
         Room room = roomService.createRoom(
                 request.name(),
