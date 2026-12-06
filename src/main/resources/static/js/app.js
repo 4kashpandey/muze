@@ -14,7 +14,8 @@ document.addEventListener('DOMContentLoaded', () => {
         role: 'LISTENER',
         isGuest: true,
         token: localStorage.getItem('muze_token') || null,
-        roomId: null
+        roomId: null,
+        roomPasscode:null
     };
 
     let wsClient = null;
@@ -488,14 +489,37 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // Direct Join by Code
-    btnDirectJoin.addEventListener('click', () => {
+    // Direct Join by Code (checks visibility so private rooms require passcode!)
+    btnDirectJoin.addEventListener('click', async () => {
         const code = directRoomCodeInput.value.trim().toUpperCase();
         if (!code) {
             alert('Please enter a room code');
             return;
         }
-        initiateJoinRoom(code);
+
+        btnDirectJoin.disabled = true;
+        try {
+            const res = await fetch(`/api/v1/rooms/${encodeURIComponent(code)}`);
+            if (res.status === 404) {
+                alert('Room not found. Please check the code and try again.');
+                return;
+            }
+            if (!res.ok) {
+                alert('Unable to check room status. Please try again.');
+                return;
+            }
+            const room = await res.json();
+            if (room.isPublic === false) {
+                promptPasscodeForRoom(code);
+            } else {
+                currentUser.isPublic = true;
+                initiateJoinRoom(code, null);
+            }
+        } catch (e) {
+            alert('Network error: ' + e.message);
+        } finally {
+            btnDirectJoin.disabled = false;
+        }
     });
 
     // --- Create Room Modal Logic ---
@@ -555,6 +579,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 currentUser.userId = data.userId || currentUser.userId;
                 currentUser.role = 'HOST';
                 currentUser.isPublic = isPublic;
+                currentUser.roomPasscode = passcode;
 
                 modalCreateRoom.classList.add('hidden');
                 startSession();
@@ -599,8 +624,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 const data = await res.json();
                 if (data.valid) {
                     modalPasscodePrompt.classList.add('hidden');
-                    initiateJoinRoom(pendingPrivateRoomId);
-                } else {
+                    currentUser.isPublic = false;
+                    initiateJoinRoom(pendingPrivateRoomId, code);
+                }else {
                     passcodeErrorMsg.textContent = 'Incorrect passcode. Access denied.';
                     passcodeErrorMsg.classList.remove('hidden');
                 }
@@ -611,8 +637,9 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
-    function initiateJoinRoom(roomId) {
+    function initiateJoinRoom(roomId, passcode = null) {
         currentUser.roomId = roomId;
+        currentUser.roomPasscode = passcode;
         currentUser.role = 'LISTENER';
         startSession();
     }
@@ -656,8 +683,14 @@ document.addEventListener('DOMContentLoaded', () => {
         // Initialize Synchronization Stack
         clockSync = new ClockSyncManager();
         driftEngine = new AudioDriftEngine(clockSync);
-        wsClient = new MuzeWebSocketClient(currentUser.roomId, currentUser.userId, currentUser.username, currentUser.isGuest);
-
+        wsClient = new MuzeWebSocketClient(
+            currentUser.roomId,
+            currentUser.userId,
+            currentUser.username,
+            currentUser.isGuest,
+            currentUser.token,
+            currentUser.roomPasscode
+        );
         clockSync.setWebSocketClient(wsClient);
 
         // Telemetry handlers

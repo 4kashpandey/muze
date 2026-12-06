@@ -3,11 +3,13 @@
  * Manages full-duplex session, heartbeat, auto-reconnect, and message routing.
  */
 class MuzeWebSocketClient {
-    constructor(roomId, userId, username, isGuest = false) {
+    constructor(roomId, userId, username, isGuest = false, token = null, passcode = null) {
         this.roomId = roomId;
         this.userId = userId;
         this.username = username;
         this.isGuest = isGuest;
+        this.token = token;
+        this.passcode = passcode;
         this.socket = null;
         this.heartbeatTimer = null;
         this.handlers = {
@@ -32,8 +34,16 @@ class MuzeWebSocketClient {
     connect() {
         const protocol = (window.location.protocol === 'https:') ? 'wss:' : 'ws:';
         const host = window.location.host;
-        const url = `${protocol}//${host}/ws?roomId=${encodeURIComponent(this.roomId)}&userId=${encodeURIComponent(this.userId)}&username=${encodeURIComponent(this.username)}&isGuest=${encodeURIComponent(this.isGuest)}`;
+        const params = new URLSearchParams({
+            roomId: this.roomId,
+            userId: this.userId,
+            username: this.username,
+            isGuest: String(this.isGuest)
+        });
+        if (this.token) params.set('token', this.token);
+        if (this.passcode) params.set('passcode', this.passcode);
 
+        const url = `${protocol}//${host}/ws?${params.toString()}`;
         this.socket = new WebSocket(url);
 
         this.socket.onopen = () => {
