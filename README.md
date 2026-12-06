@@ -296,3 +296,4 @@ Every push or pull request to `main` runs [`.github/workflows/ci.yml`](.github/w
 - **Next Improvements:**
   - Server-side JWT and private-room passcode enforcement on `/ws` handshake
   - Unit and integration tests for `RoomService`, `RoomController`, and WebSocket flows
+ 
