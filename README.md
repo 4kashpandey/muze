@@ -6,6 +6,7 @@
 ![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.1.2-6DB33F?logo=springboot&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Multi--Stage-2496ED?logo=docker&logoColor=white)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 > **Live App:** **[https://muze-7qo0.onrender.com](https://muze-7qo0.onrender.com)** *(Hosted on Render Free Tier + Neon PostgreSQL — first request after 15 mins of inactivity takes ~30–50s to wake up.)*
 
@@ -35,7 +36,7 @@
 - **WebSocket Backpressure Protection:** `SessionRegistry` wraps registered `WebSocketSession` instances in Spring's `ConcurrentWebSocketSessionDecorator` (**256 KB** send buffer cap, **5,000 ms** send timeout) and routes both `broadcastToRoom` and registered `sendToSession` calls through it so slow clients cannot crash the server or collide on concurrent sends.
 - **Direct Cloud Streaming via Audius:** `AudiusService` handles search, trending tracks, and metadata lookups (with a 15-minute in-memory TTL cache) while audio streams directly from Audius CDN nodes to client browsers without passing audio bytes through this server.
 - **Automatic Host Failover & Room Cleanup:** If a host leaves, `Room.removeParticipant()` promotes the earliest-joined participant flagged `!isGuest` to `HOST` (never guests) and prevents duplicate usernames from evicting active hosts. Rooms with zero `!isGuest` participants remaining are automatically removed and broadcast `ROOM_CLOSED`.
-- **Stateless JWT Auth & Multi-Profile DB:** HMAC-SHA256 JWTs (`jjwt`), BCrypt password hashing (cost 12), local H2 file storage for dev, and PostgreSQL (`prod` profile on Render + Neon).
+- **Stateless JWT Auth & WebSocket Access Control:** HMAC-SHA256 JWTs (`jjwt`) and BCrypt password hashing (cost 12), backed by local H2 file storage for dev and PostgreSQL in production (`prod` on Render + Neon). `RoomController` binds authenticated room creators to their signed JWT `userId` (and rejects blank private-room passcodes), while `MuzeHandshakeInterceptor` enforces private-room passcodes (`403 Forbidden`), room existence (`404 Not Found`), and JWT signature checks during the `/ws` upgrade (`isGuest` cannot be spoofed by clients).
 
 ---
 
@@ -105,7 +106,8 @@ sequenceDiagram
     participant RS as RoomService / Room
     participant SR as SessionRegistry
 
-    Listener->>WS: HTTP Upgrade /ws?roomId=ABC123&userId=...&isGuest=...
+    Listener->>WS: HTTP Upgrade /ws?roomId=ABC123&token=...&passcode=...
+    Note over WS: Validates room (404), private passcode (403), and JWT signature
     WS->>RS: joinRoom() -> register in ConcurrentHashMap
     WS->>SR: sendToSession(SYNC_STATE) + broadcast(ROOM_PARTICIPANTS, ROOM_QUEUE_UPDATED)
 
@@ -138,7 +140,7 @@ sequenceDiagram
 | **Host Disconnect / Orphaned Rooms** | Synchronized failover promoting earliest-joined non-guest participant; guest-only rooms auto-close with `ROOM_CLOSED` | [Room.java](src/main/java/com/muze/domain/model/Room.java), [MuzeWebSocketHandler.java](src/main/java/com/muze/websocket/MuzeWebSocketHandler.java) |
 | **Concurrency & Container RAM** | Java 21 Virtual Threads (`spring.threads.virtual.enabled=true`) + G1GC (`-XX:MaxRAMPercentage=65.0`) tuned for 512 MB containers | [application.yml](src/main/resources/application.yml), [Dockerfile](Dockerfile) |
 | **External API Rate Limiting** | In-memory 15-minute TTL cache on search queries (`500` entries) and tracks (`1000` entries) with 4s/6s HTTP timeouts | [AudiusService.java](src/main/java/com/muze/service/audius/AudiusService.java) |
-| **Password & Token Security** | Salted BCrypt (`strength=12`) + stateless HMAC-SHA256 JWT (`24h` expiry) validated via `OncePerRequestFilter` | [AuthService.java](src/main/java/com/muze/service/security/AuthService.java), [JwtService.java](src/main/java/com/muze/service/security/JwtService.java) |
+| **Password, Token & `/ws` Security** | Salted BCrypt (`strength=12`), HMAC-SHA256 JWT (`24h` expiry) via `OncePerRequestFilter`, signed creator IDs, and handshake JWT/passcode enforcement | [AuthService.java](src/main/java/com/muze/service/security/AuthService.java), [JwtService.java](src/main/java/com/muze/service/security/JwtService.java), [MuzeHandshakeInterceptor.java](src/main/java/com/muze/websocket/MuzeHandshakeInterceptor.java) |
 
 ---
 
@@ -169,17 +171,18 @@ muze/
 │   │   ├── AudiusController.java            # /api/v1/audius (search, trending, track details)
 │   │   └── dto/                             # ActiveRoomSummaryDto, CreateRoomRequest, RoomResponse, auth/*
 │   └── websocket/
-│       ├── MuzeHandshakeInterceptor.java    # Extracts roomId, userId, username, isGuest on HTTP upgrade
+│       ├── MuzeHandshakeInterceptor.java    # Validates room, private passcode, & JWT claims on HTTP upgrade
 │       ├── MuzeWebSocketHandler.java        # Dispatches commands and broadcasts room state
 │       ├── SessionRegistry.java             # Thread-safe room/session map with bounded decorators
 │       └── dto/                             # MessageType, MuzeMessage
 ├── src/main/resources/
 │   ├── application.yml                      # Default (H2 file DB) & 'prod' (PostgreSQL) profiles + sync tuning
 │   └── static/                              # index.html, css/app.css, js/{app,ws-client,clock-sync,audio-drift-engine}.js
-├── src/test/java/com/muze/                  # 26 JUnit 5 unit & context tests
+├── src/test/java/com/muze/                  # 43 JUnit 5 unit & WebSocket integration tests
 ├── Dockerfile                               # Multi-stage build (Maven 3.9.9 -> Temurin 21 JRE, non-root user)
 ├── docker-compose.yml                       # PostgreSQL 16 + muze-app stack with healthchecks
 ├── .env.example                             # Environment variable template for Docker Compose
+├── LICENSE                                  # MIT License
 └── pom.xml                                  # Maven build descriptor (Java 21, Spring Boot 4.1.2)
 ```
 
@@ -194,10 +197,10 @@ muze/
 | `/api/v1/auth/register` | `POST` | Public | Registers a verified user (`ROLE_USER`), hashes password with BCrypt, returns JWT |
 | `/api/v1/auth/login` | `POST` | Public | Authenticates via username or email, returns JWT |
 | `/api/v1/auth/me` | `GET` | Bearer JWT | Validates current JWT and returns username/authorities |
-| `/api/v1/rooms` | `POST` | Public / JWT | Creates a public or private room with a 6-character code (`HOST` assigned) |
+| `/api/v1/rooms` | `POST` | Public / JWT | Creates a public or private room (`400` if private passcode is blank; binds signed JWT `userId` for authenticated hosts) |
 | `/api/v1/rooms/active` | `GET` | Public | Lists active room summaries (`ActiveRoomSummaryDto`) |
-| `/api/v1/rooms/{roomId}` | `GET` | Public | Returns canonical room snapshot (`RoomResponse`) |
-| `/api/v1/rooms/{roomId}/verify` | `POST` | Public | Checks a private room's passcode for client-side join gating (not yet enforced on `/ws` upgrade) |
+| `/api/v1/rooms/{roomId}` | `GET` | Public | Returns canonical room snapshot (`RoomResponse`, including `isPublic`) |
+| `/api/v1/rooms/{roomId}/verify` | `POST` | Public | Verifies a private room's passcode before joining (passcode is also enforced on `/ws` upgrade) |
 | `/api/v1/audius/search?q=&limit=15` | `GET` | Public | Searches Audius catalog (queries `< 2` chars short-circuit to empty) |
 | `/api/v1/audius/trending?limit=15` | `GET` | Public | Returns trending tracks from Audius |
 | `/api/v1/audius/tracks/{trackId}` | `GET` | Public | Resolves track metadata and stream URL for a track ID |
@@ -205,7 +208,7 @@ muze/
 
 ### WebSocket Protocol (`/ws`)
 
-- **Handshake:** `/ws?roomId={ROOM_ID}&userId={USER_ID}&username={USERNAME}&isGuest={true|false}`
+- **Handshake:** `/ws?roomId={ROOM_ID}&userId={USER_ID}&username={USERNAME}&isGuest={true|false}&token={JWT}&passcode={PASSCODE}` *(Server forces `isGuest=true` unless `token` passes signature validation, and rejects invalid private-room passcodes with `403`.)*
 - **Client $\rightarrow$ Server:** `CLOCK_SYNC_REQUEST`, `COMMAND_PLAY`, `COMMAND_PAUSE`, `COMMAND_SEEK`, `COMMAND_SELECT_TRACK`, `COMMAND_ENQUEUE_TRACK`, `COMMAND_SKIP_TRACK`, `COMMAND_REMOVE_QUEUED_TRACK`, `HEARTBEAT`
 - **Server $\rightarrow$ Client:** `CLOCK_SYNC_RESPONSE`, `SYNC_STATE`, `ROOM_PARTICIPANTS`, `ROOM_QUEUE_UPDATED`, `ROOM_CLOSED`, `ERROR`
 
@@ -267,7 +270,7 @@ muze/
 ./mvnw clean test --batch-mode
 ```
 
-The suite contains **26 JUnit 5 unit and Spring context tests**:
+The suite contains **43 JUnit 5 unit and integration tests**:
 
 | Test Class | Tests | Coverage |
 | :--- | :---: | :--- |
@@ -278,6 +281,10 @@ The suite contains **26 JUnit 5 unit and Spring context tests**:
 | `JwtServiceTest` | 3 | Token generation, claims parsing, tampered-signature rejection |
 | `AudiusServiceTest` | 2 | Short-query guard, null/blank ID validation |
 | `AudiusControllerTest` | 1 | Search & trending endpoint delegation |
+| `RoomControllerTest` | 3 | Signed creator ID enforcement, blank private passcode rejection, room visibility flag |
+| `RoomServiceTest` | 6 | Playback authority, queue commands, leader election, guest-only room pruning |
+| `MuzeHandshakeInterceptorTest` | 5 | JWT identity enforcement, private-room passcodes, guest isolation, 404 check |
+| `MuzeWebSocketIntegrationTest` | 3 | Live `/ws` sync, clock probe, multi-client `COMMAND_PLAY` broadcast, `403` rejection |
 | `MuzeApplicationTests` | 1 | Full Spring Boot application context startup |
 
 ### Automated CI Pipeline
@@ -290,9 +297,9 @@ Every push or pull request to `main` runs [`.github/workflows/ci.yml`](.github/w
 
 ## Known Limitations & Next Improvements
 
-- **Single-Instance Room State:** Active rooms and WebSocket sessions are kept in memory on a single server instance (`InMemoryRoomRepository` + `SessionRegistry`). Running multiple backend replicas behind a load balancer would require adding an external message broker (such as Redis Pub/Sub) to share room state and broadcasts across instances.
-- **WebSocket Identity & Private Room Access:** `MuzeHandshakeInterceptor` accepts `roomId`, `userId`, `username`, and `isGuest` query parameters without verifying a JWT or enforcing `/verify` passcodes during the WebSocket upgrade itself. Private-room passcodes and registered-member status are currently UI-checked and planned for server-side handshake enforcement.
+- **Single-Instance Room State:** Active rooms and WebSocket sessions are kept in memory on a single server instance (`InMemoryRoomRepository` + `SessionRegistry`). Active rooms reset on server restart (registered `User` accounts remain persisted in PostgreSQL/Neon), and scaling across multiple backend instances would require adding an external broker such as **Redis Pub/Sub**.
 - **External Stream Buffering:** Because tracks stream directly from decentralized Audius nodes, initial buffering latency can vary across devices before the client drift loop pulls playback back into sync.
 - **Next Improvements:**
-  - Server-side JWT and private-room passcode enforcement on `/ws` handshake
-  - Unit and integration tests for `RoomService`, `RoomController`, and WebSocket flows
+  - Load-test WebSocket concurrency and sync drift with **k6** and publish benchmark metrics
+  - Optional **Redis Pub/Sub** adapter for multi-instance horizontal scaling
+  - Optional **JaCoCo** test-coverage reporting in GitHub Actions CI
