@@ -24,6 +24,7 @@
 - [REST API & WebSocket Protocol](#rest-api--websocket-protocol)
 - [Getting Started](#getting-started)
 - [Testing & CI/CD](#testing--cicd)
+- [Performance & Load Testing (k6)](#performance--load-testing-k6)
 - [Known Limitations & Next Improvements](#known-limitations--next-improvements)
 
 ---
@@ -179,6 +180,8 @@ muze/
 │   ├── application.yml                      # Default (H2 file DB) & 'prod' (PostgreSQL) profiles + sync tuning
 │   └── static/                              # index.html, css/app.css, js/{app,ws-client,clock-sync,audio-drift-engine}.js
 ├── src/test/java/com/muze/                  # 43 JUnit 5 unit & WebSocket integration tests
+├── load-tests/
+│   └── ws-load-test.js                      # k6 WebSocket stress test (100 concurrent VUs)
 ├── Dockerfile                               # Multi-stage build (Maven 3.9.9 -> Temurin 21 JRE, non-root user)
 ├── docker-compose.yml                       # PostgreSQL 16 + muze-app stack with healthchecks
 ├── .env.example                             # Environment variable template for Docker Compose
@@ -295,11 +298,34 @@ Every push or pull request to `main` runs [`.github/workflows/ci.yml`](.github/w
 
 ---
 
+## Performance & Load Testing (k6)
+
+A reproducible [k6 WebSocket load test](load-tests/ws-load-test.js) ramps up to **100 concurrent listeners** in a single room, sending Cristian clock-sync probes (`CLOCK_SYNC_REQUEST`) and heartbeats over 50 seconds.
+
+```bash
+# 1. Start the app locally
+./mvnw spring-boot:run
+
+# 2. Run the k6 WebSocket benchmark
+k6 run load-tests/ws-load-test.js
+```
+
+**Observed Local Benchmark Results** *(100 max VUs, 3s session churn against `localhost:8080`)*:
+
+| Metric | Result | Notes |
+| :--- | :---: | :--- |
+| **WebSocket Sessions Completed** | **1,145** | `0` interrupted sessions across 52.9s |
+| **Check Success Rate** | **100.00%** | `3,436 / 3,436` checks passed (`101` upgrade, `SYNC_STATE`, `CLOCK_SYNC_RESPONSE`) |
+| **Message Throughput** | **4,308 msg/s** | `227,760` frames delivered (`887 MB` received, `0` errors) |
+| **WS Handshake Latency (`ws_connecting`)** | **7.51 ms** med · **99.78 ms** p95 | Fast connection upgrade under concurrent ramp-up |
+| **Clock Probe RTT (`clock_sync_rtt_ms`)** | **29 ms** med · **442.39 ms** p95 | Tail reflects queuing behind full-roster broadcasts during ~21 joins/leaves per second; `ClockSyncManager` rejects tail spikes via min-RTT filtering |
+
+---
+
 ## Known Limitations & Next Improvements
 
 - **Single-Instance Room State:** Active rooms and WebSocket sessions are kept in memory on a single server instance (`InMemoryRoomRepository` + `SessionRegistry`). Active rooms reset on server restart (registered `User` accounts remain persisted in PostgreSQL/Neon), and scaling across multiple backend instances would require adding an external broker such as **Redis Pub/Sub**.
 - **External Stream Buffering:** Because tracks stream directly from decentralized Audius nodes, initial buffering latency can vary across devices before the client drift loop pulls playback back into sync.
 - **Next Improvements:**
-  - Load-test WebSocket concurrency and sync drift with **k6** and publish benchmark metrics
   - Optional **Redis Pub/Sub** adapter for multi-instance horizontal scaling
   - Optional **JaCoCo** test-coverage reporting in GitHub Actions CI
