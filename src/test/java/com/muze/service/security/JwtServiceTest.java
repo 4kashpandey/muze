@@ -58,4 +58,12 @@ class JwtServiceTest {
         assertTrue(jwtService.parseAndValidateToken(null).isEmpty());
         assertTrue(jwtService.parseAndValidateToken("   ").isEmpty());
     }
+
+    @Test
+    @DisplayName("Short, blank, or null JWT secret should throw IllegalArgumentException")
+    void testShortOrBlankSecretRejected() {
+        assertThrows(IllegalArgumentException.class, () -> new JwtService(null, 24));
+        assertThrows(IllegalArgumentException.class, () -> new JwtService("   ", 24));
+        assertThrows(IllegalArgumentException.class, () -> new JwtService("too-short-secret", 24));
+    }
 }

@@ -26,24 +26,21 @@ public class JwtService {
 
     private static final Logger log = LoggerFactory.getLogger(JwtService.class);
 
-    // Default 256-bit secure secret key if not specified in environment
-    private static final String DEFAULT_SECRET = "muze-ultra-secure-jwt-signing-secret-key-32bytes-long!";
-
     private final SecretKey signingKey;
     private final long tokenValidityHours;
 
     public JwtService(
-            @Value("${muze.security.jwt.secret:" + DEFAULT_SECRET + "}") String secret,
+            @Value("${muze.security.jwt.secret}") String secret,
             @Value("${muze.security.jwt.validity-hours:24}") long tokenValidityHours
     ) {
+        if (secret == null || secret.isBlank()) {
+            throw new IllegalArgumentException("JWT secret must be configured and non-blank");
+        }
         byte[] keyBytes = secret.getBytes(StandardCharsets.UTF_8);
         if (keyBytes.length < 32) {
-            byte[] padded = new byte[32];
-            System.arraycopy(keyBytes, 0, padded, 0, Math.min(keyBytes.length, 32));
-            this.signingKey = Keys.hmacShaKeyFor(padded);
-        } else {
-            this.signingKey = Keys.hmacShaKeyFor(keyBytes);
+            throw new IllegalArgumentException("JWT secret must be at least 32 bytes (256 bits) long");
         }
+        this.signingKey = Keys.hmacShaKeyFor(keyBytes);
         this.tokenValidityHours = tokenValidityHours;
     }
 

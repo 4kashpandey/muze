@@ -43,7 +43,7 @@ spring:
 muze:
   security:
     jwt:
-      secret: ${JWT_SECRET:muze-ultra-secure-jwt-signing-secret-key-32bytes-long!}
+      secret: ${JWT_SECRET:muze-dev-only-secret-do-not-use-in-prod-32bytes!}
       validity-hours: 24
   sync:
     drift-tolerance-ms: 40 # Below 40ms = In-band perceptual sync
@@ -87,3 +87,8 @@ spring:
   h2:
     console:
       enabled: false # Strictly disabled in production
+
+muze:
+  security:
+    jwt:
+      secret: ${JWT_SECRET} # Required in production (fail-fast if unset)

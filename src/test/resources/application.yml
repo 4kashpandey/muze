@@ -1,0 +1,15 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:muzetestdb;DB_CLOSE_DELAY=-1;MODE=PostgreSQL
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+  h2:
+    console:
+      enabled: false
+
+muze:
+  security:
+    jwt:
+      secret: muze-ci-test-only-jwt-signing-secret-at-least-32-bytes!
+      validity-hours: 24
