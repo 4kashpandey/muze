@@ -57,6 +57,8 @@ public class SecurityConfig {
                         .requestMatchers("/ws/**").permitAll()
                         // Observability & in-memory H2 DB Console
                         .requestMatchers("/actuator/**", "/h2-console/**").permitAll()
+                        // Creating a room requires an authenticated account
+                        .requestMatchers(HttpMethod.POST, "/api/v1/rooms").authenticated()
                         // Any other request allowed by default
                         .anyRequest().permitAll()
                 )

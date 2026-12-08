@@ -67,15 +67,33 @@ class RoomControllerTest {
     @Test
     @DisplayName("Private room creation rejects missing or blank passcode with 400 Bad Request")
     void testPrivateRoomRequiresPasscode() {
+        var auth = new UsernamePasswordAuthenticationToken(
+                "Akash", null, List.of(new SimpleGrantedAuthority("ROLE_USER"))
+        );
         CreateRoomRequest blankPasscode = new CreateRoomRequest(
                 "VIP", "usr_1", "Akash", null, false, "   "
         );
 
         ResponseEntity<Map<String, Object>> response = roomController.createRoom(
-                blankPasscode, null, new MockHttpServletRequest()
+                blankPasscode, auth, new MockHttpServletRequest()
         );
 
         assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
+        assertTrue(roomService.getActiveRooms().isEmpty());
+    }
+
+    @Test
+    @DisplayName("Unauthenticated room creation is rejected with 401 Unauthorized")
+    void testUnauthenticatedCreateRoomRejected() {
+        CreateRoomRequest request = new CreateRoomRequest(
+                "Unauth Room", "spoofed_1", "SpoofedUser", null, true, null
+        );
+
+        ResponseEntity<Map<String, Object>> response = roomController.createRoom(
+                request, null, new MockHttpServletRequest()
+        );
+
+        assertEquals(HttpStatus.UNAUTHORIZED, response.getStatusCode());
         assertTrue(roomService.getActiveRooms().isEmpty());
     }
 

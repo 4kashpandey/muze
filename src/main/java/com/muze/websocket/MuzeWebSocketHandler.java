@@ -58,9 +58,10 @@ public class MuzeWebSocketHandler extends TextWebSocketHandler {
             AnchorTimeline timeline = room.getTimeline();
             long now = clockSyncService.getCurrentServerEpochMs();
 
-            // Send immediate canonical sync state to the new client
-            MuzeMessage initialSync = MuzeMessage.syncState(
+            // Send immediate canonical sync state (including server-assigned userId) to the new client
+            MuzeMessage initialSync = MuzeMessage.syncStateForUser(
                     roomId,
+                    userId,
                     room.getCurrentTrackId(),
                     room.getCurrentTrackUrl(),
                     room.getCurrentTrackTitle(),

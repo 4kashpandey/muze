@@ -57,8 +57,9 @@ public record MuzeMessage(
         );
     }
 
-    public static MuzeMessage syncState(
+    public static MuzeMessage syncStateForUser(
             String roomId,
+            String userId,
             String trackId,
             String trackUrl,
             String trackTitle,
@@ -74,7 +75,7 @@ public record MuzeMessage(
     ) {
         return new MuzeMessage(
                 MessageType.SYNC_STATE,
-                roomId, null, null, null,
+                roomId, userId, null, null,
                 serverEpochTime,
                 null,
                 trackId,
@@ -89,6 +90,28 @@ public record MuzeMessage(
                 playbackRate,
                 epochSequence,
                 null, null, null, null
+        );
+    }
+
+    public static MuzeMessage syncState(
+            String roomId,
+            String trackId,
+            String trackUrl,
+            String trackTitle,
+            String trackArtist,
+            String trackArtworkUrl,
+            Long durationMs,
+            String status,
+            long anchorPositionMs,
+            long anchorServerTimeMs,
+            double playbackRate,
+            long epochSequence,
+            long serverEpochTime
+    ) {
+        return syncStateForUser(
+                roomId, null, trackId, trackUrl, trackTitle, trackArtist,
+                trackArtworkUrl, durationMs, status, anchorPositionMs,
+                anchorServerTimeMs, playbackRate, epochSequence, serverEpochTime
         );
     }
 

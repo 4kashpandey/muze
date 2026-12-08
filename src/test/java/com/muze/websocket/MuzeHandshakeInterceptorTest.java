@@ -155,4 +155,41 @@ class MuzeHandshakeInterceptorTest {
         assertFalse(allowed);
         assertEquals(HttpStatus.NOT_FOUND.value(), res.getStatus());
     }
+
+    @Test
+    @DisplayName("Guest cannot spoof host userId via query string to hijack or evict host")
+    void testGuestCannotSpoofHostUserId() {
+        var room = roomService.createRoom("Public Lounge", "host_1", "Akash", null, true, null);
+
+        MockHttpServletRequest req = new MockHttpServletRequest();
+        req.setParameter("roomId", room.getRoomId());
+        req.setParameter("userId", "host_1");
+        req.setParameter("username", "Attacker");
+        MockHttpServletResponse res = new MockHttpServletResponse();
+        Map<String, Object> attrs = new HashMap<>();
+
+        boolean allowed = interceptor.beforeHandshake(
+                new ServletServerHttpRequest(req),
+                new ServletServerHttpResponse(res),
+                wsHandler,
+                attrs
+        );
+
+        assertTrue(allowed);
+        assertEquals(true, attrs.get(MuzeHandshakeInterceptor.ATTR_IS_GUEST));
+        String assignedUserId = (String) attrs.get(MuzeHandshakeInterceptor.ATTR_USER_ID);
+        assertNotNull(assignedUserId);
+        assertTrue(assignedUserId.startsWith("g_"));
+        assertNotEquals("host_1", assignedUserId);
+
+        // Joining with assigned guest ID must not displace host_1
+        roomService.joinRoom(
+                room.getRoomId(),
+                assignedUserId,
+                (String) attrs.get(MuzeHandshakeInterceptor.ATTR_USERNAME),
+                true
+        );
+        assertEquals("host_1", room.getHostUserId());
+        assertTrue(room.hasPlaybackAuthority("host_1"));
+    }
 }

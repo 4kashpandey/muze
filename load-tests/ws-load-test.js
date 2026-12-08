@@ -23,15 +23,33 @@ const BASE_HTTP = 'http://localhost:8080';
 const BASE_WS = 'ws://localhost:8080';
 
 export function setup() {
+  const uniqueSuffix = Date.now();
+  const registerPayload = JSON.stringify({
+    username: `k6_host_${uniqueSuffix}`,
+    email: `k6_${uniqueSuffix}@muze.local`,
+    password: 'k6BenchmarkPassword123!',
+  });
+
+  const authRes = http.post(`${BASE_HTTP}/api/v1/auth/register`, registerPayload, {
+    headers: { 'Content-Type': 'application/json' },
+  });
+
+  check(authRes, {
+    'setup user registered (201)': (r) => r.status === 201,
+  });
+
+  const token = authRes.json().token;
   const payload = JSON.stringify({
     name: 'k6 Benchmark Lounge',
-    userId: 'k6_host_01',
-    username: 'LoadHost',
+    username: `k6_host_${uniqueSuffix}`,
     isPublic: true,
   });
 
   const res = http.post(`${BASE_HTTP}/api/v1/rooms`, payload, {
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${token}`,
+    },
   });
 
   check(res, {

@@ -762,6 +762,9 @@ document.addEventListener('DOMContentLoaded', () => {
         });
 
         wsClient.on('onSyncState', (msg) => {
+            if (msg.userId) {
+                currentUser.userId = msg.userId;
+            }
             driftEngine.applySyncState(msg);
 
             // Toggle play/pause button state

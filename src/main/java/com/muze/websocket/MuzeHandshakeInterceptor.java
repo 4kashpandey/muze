@@ -61,11 +61,11 @@ public class MuzeHandshakeInterceptor implements HandshakeInterceptor {
                 return false;
             }
 
-            String userId = req.getParameter("userId");
             String username = req.getParameter("username");
             String token = req.getParameter("token");
 
-            boolean isGuest = true;
+            String userId;
+            boolean isGuest;
             Optional<Claims> claimsOpt = jwtService.parseAndValidateToken(token);
             if (claimsOpt.isPresent()) {
                 Claims claims = claimsOpt.get();
@@ -74,14 +74,15 @@ public class MuzeHandshakeInterceptor implements HandshakeInterceptor {
                     username = claims.getSubject();
                 }
                 String jwtUserId = claims.get("userId", String.class);
-                if (jwtUserId != null && !jwtUserId.isBlank()) {
-                    userId = jwtUserId;
-                }
+                userId = (jwtUserId != null && !jwtUserId.isBlank())
+                        ? jwtUserId
+                        : "usr_" + UUID.randomUUID().toString().substring(0, 8);
+            } else {
+                isGuest = true;
+                // Never trust client-supplied ?userId= for unauthenticated guests
+                userId = "g_" + UUID.randomUUID();
             }
 
-            if (userId == null || userId.isBlank()) {
-                userId = "usr_" + UUID.randomUUID().toString().substring(0, 8);
-            }
             if (username == null || username.isBlank()) {
                 username = "Guest-" + UUID.randomUUID().toString().substring(0, 4);
             }

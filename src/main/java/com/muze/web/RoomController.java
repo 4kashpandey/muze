@@ -38,16 +38,20 @@ public class RoomController {
                 && authentication.isAuthenticated()
                 && !"anonymousUser".equals(authentication.getPrincipal());
 
-        String effectiveUsername = isAuthenticated
-                ? authentication.getName()
-                : request.username();
+        if (!isAuthenticated) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of(
+                    "error", "Authentication is required to create a room."
+            ));
+        }
+
+        String effectiveUsername = authentication.getName();
 
         Object signedUserIdAttr = httpRequest != null
                 ? httpRequest.getAttribute(JwtAuthenticationFilter.ATTR_AUTHENTICATED_USER_ID)
                 : null;
 
         String userId;
-        if (isAuthenticated && signedUserIdAttr instanceof String signedUserId && !signedUserId.isBlank()) {
+        if (signedUserIdAttr instanceof String signedUserId && !signedUserId.isBlank()) {
             userId = signedUserId.trim();
         } else if (request.userId() != null && !request.userId().isBlank()) {
             userId = request.userId().trim();

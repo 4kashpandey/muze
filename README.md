@@ -179,7 +179,7 @@ muze/
 ├── src/main/resources/
 │   ├── application.yml                      # Default (H2 file DB) & 'prod' (PostgreSQL) profiles + sync tuning
 │   └── static/                              # index.html, css/app.css, js/{app,ws-client,clock-sync,audio-drift-engine}.js
-├── src/test/java/com/muze/                  # 43 JUnit 5 unit & WebSocket integration tests
+├── src/test/java/com/muze/                  # 46 JUnit 5 unit & WebSocket integration tests
 ├── load-tests/
 │   └── ws-load-test.js                      # k6 WebSocket stress test (100 concurrent VUs)
 ├── Dockerfile                               # Multi-stage build (Maven 3.9.9 -> Temurin 21 JRE, non-root user)
@@ -200,7 +200,7 @@ muze/
 | `/api/v1/auth/register` | `POST` | Public | Registers a verified user (`ROLE_USER`), hashes password with BCrypt, returns JWT |
 | `/api/v1/auth/login` | `POST` | Public | Authenticates via username or email, returns JWT |
 | `/api/v1/auth/me` | `GET` | Bearer JWT | Validates current JWT and returns username/authorities |
-| `/api/v1/rooms` | `POST` | Public / JWT | Creates a public or private room (`400` if private passcode is blank; binds signed JWT `userId` for authenticated hosts) |
+| `/api/v1/rooms` | `POST` | Bearer JWT | Creates a public or private room (`401` if unauthenticated, `400` if private passcode is blank; binds signed JWT `userId`) |
 | `/api/v1/rooms/active` | `GET` | Public | Lists active room summaries (`ActiveRoomSummaryDto`) |
 | `/api/v1/rooms/{roomId}` | `GET` | Public | Returns canonical room snapshot (`RoomResponse`, including `isPublic`) |
 | `/api/v1/rooms/{roomId}/verify` | `POST` | Public | Verifies a private room's passcode before joining (passcode is also enforced on `/ws` upgrade) |
@@ -211,7 +211,7 @@ muze/
 
 ### WebSocket Protocol (`/ws`)
 
-- **Handshake:** `/ws?roomId={ROOM_ID}&userId={USER_ID}&username={USERNAME}&isGuest={true|false}&token={JWT}&passcode={PASSCODE}` *(Server forces `isGuest=true` unless `token` passes signature validation, and rejects invalid private-room passcodes with `403`.)*
+- **Handshake:** `/ws?roomId={ROOM_ID}&username={USERNAME}&token={JWT}&passcode={PASSCODE}` *(Server verifies `token` for verified members, assigns a fresh `g_<uuid>` ID to guests ignoring client `userId`, and rejects invalid private-room passcodes with `403`.)*
 - **Client $\rightarrow$ Server:** `CLOCK_SYNC_REQUEST`, `COMMAND_PLAY`, `COMMAND_PAUSE`, `COMMAND_SEEK`, `COMMAND_SELECT_TRACK`, `COMMAND_ENQUEUE_TRACK`, `COMMAND_SKIP_TRACK`, `COMMAND_REMOVE_QUEUED_TRACK`, `HEARTBEAT`
 - **Server $\rightarrow$ Client:** `CLOCK_SYNC_RESPONSE`, `SYNC_STATE`, `ROOM_PARTICIPANTS`, `ROOM_QUEUE_UPDATED`, `ROOM_CLOSED`, `ERROR`
 
@@ -273,7 +273,7 @@ muze/
 ./mvnw clean test --batch-mode
 ```
 
-The suite contains **43 JUnit 5 unit and integration tests**:
+The suite contains **46 JUnit 5 unit and integration tests**:
 
 | Test Class | Tests | Coverage |
 | :--- | :---: | :--- |
@@ -281,12 +281,12 @@ The suite contains **43 JUnit 5 unit and integration tests**:
 | `RoomTest` | 8 | Leader election, host non-eviction, guest isolation, single-host invariant, FIFO queue |
 | `UserTest` | 3 | Entity defaults, role assignment, equality semantics |
 | `AuthServiceTest` | 4 | BCrypt registration, duplicate rejection, login verification |
-| `JwtServiceTest` | 3 | Token generation, claims parsing, tampered-signature rejection |
+| `JwtServiceTest` | 4 | Token generation, claims parsing, tampered-signature & short-secret rejection |
 | `AudiusServiceTest` | 2 | Short-query guard, null/blank ID validation |
 | `AudiusControllerTest` | 1 | Search & trending endpoint delegation |
-| `RoomControllerTest` | 3 | Signed creator ID enforcement, blank private passcode rejection, room visibility flag |
+| `RoomControllerTest` | 4 | Auth enforcement (`401`), signed creator ID, blank passcode rejection, room visibility |
 | `RoomServiceTest` | 6 | Playback authority, queue commands, leader election, guest-only room pruning |
-| `MuzeHandshakeInterceptorTest` | 5 | JWT identity enforcement, private-room passcodes, guest isolation, 404 check |
+| `MuzeHandshakeInterceptorTest` | 6 | JWT enforcement, guest `userId` anti-spoofing, private passcodes, 404 check |
 | `MuzeWebSocketIntegrationTest` | 3 | Live `/ws` sync, clock probe, multi-client `COMMAND_PLAY` broadcast, `403` rejection |
 | `MuzeApplicationTests` | 1 | Full Spring Boot application context startup |
 
