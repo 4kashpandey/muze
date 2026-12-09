@@ -148,6 +148,18 @@ class AudioDriftEngine {
             return;
         }
 
+        // Pre-roll hold: if track start timestamp is still in the future, hold cleanly at 0:00
+        const nowServer = this.clockSync.getVirtualServerTimeMs();
+        if (this.anchorPositionMs === 0 && nowServer < this.anchorServerTimeMs) {
+            if (this.audio.currentTime > 0.15) {
+                this.audio.currentTime = 0;
+            }
+            this.syncState = 'IN_SYNC';
+            this.lastDeltaMs = 0;
+            this.notifyTelemetry(false);
+            return;
+        }
+
         const targetMs = this.calculateTargetPositionMs();
         const currentMs = this.audio.currentTime * 1000;
         const delta = Math.round(currentMs - targetMs);

@@ -131,4 +131,18 @@ class RoomServiceTest {
         assertTrue(roomService.verifyRoomAccess(privateRoom.getRoomId(), "muze99"));
         assertFalse(roomService.verifyRoomAccess(privateRoom.getRoomId(), "wrong"));
     }
+
+    @Test
+    @DisplayName("Autoplaying a new track adds pre-roll lead time so intro is not skipped")
+    void testSelectTrackAutoplayAppliesPrerollBuffer() {
+        Room room = roomService.createRoom("Pre-roll Room", "host_1", "Akash", null, true, null);
+        long before = System.currentTimeMillis();
+
+        AnchorTimeline timeline = roomService.executeSelectTrack(room.getRoomId(), "host_1", sampleTrack, true);
+
+        assertEquals(PlaybackStatus.PLAYING, timeline.status());
+        assertEquals(0L, timeline.anchorPositionMs());
+        assertTrue(timeline.anchorServerTimeMs() >= before + RoomService.TRACK_PREROLL_MS);
+        assertEquals(0L, timeline.calculateCurrentPosition(before));
+    }
 }

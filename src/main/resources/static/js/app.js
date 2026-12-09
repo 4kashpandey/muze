@@ -275,12 +275,15 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
+        const prevText = btnEnterText ? btnEnterText.textContent : '';
         btnEnterApp.disabled = true;
+        if (btnEnterText) {
+            btnEnterText.textContent = (authMode === 'signup') ? 'Creating account...' : 'Signing in...';
+        }
         try {
             if (authMode === 'signup') {
                 if (!email) {
                     showAuthError('Please enter a valid email address');
-                    btnEnterApp.disabled = false;
                     return;
                 }
                 const res = await fetch('/api/v1/auth/register', {
@@ -312,6 +315,9 @@ document.addEventListener('DOMContentLoaded', () => {
             showAuthError('Network error: ' + e.message);
         } finally {
             btnEnterApp.disabled = false;
+            if (btnEnterText) {
+                btnEnterText.textContent = prevText;
+            }
         }
     });
 

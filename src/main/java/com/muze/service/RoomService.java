@@ -19,6 +19,7 @@ public class RoomService {
     private static final Logger log = LoggerFactory.getLogger(RoomService.class);
     private static final String ROOM_ID_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     private static final int ROOM_ID_LENGTH = 6;
+    public static final long TRACK_PREROLL_MS = 1500L;
     private final SecureRandom random = new SecureRandom();
 
     private final RoomRepository roomRepository;
@@ -207,10 +208,11 @@ public class RoomService {
         Room room = getRoomOrThrow(roomId);
         validateAuthority(room, userId, "SELECT_TRACK");
         long now = clockSyncService.getCurrentServerEpochMs();
-        AnchorTimeline updated = room.selectTrack(track, now, autoplay);
+        long startAnchorMs = autoplay ? (now + TRACK_PREROLL_MS) : now;
+        AnchorTimeline updated = room.selectTrack(track, startAnchorMs, autoplay);
         commandProcessedCounter.increment();
-        log.info("Room [{}] selected track [{}] '{}' (autoplay: {}, epoch: {})",
-                roomId, track.id(), track.title(), autoplay, updated.epochSequence());
+        log.info("Room [{}] selected track [{}] '{}' (autoplay: {}, prerollMs: {}, epoch: {})",
+                roomId, track.id(), track.title(), autoplay, autoplay ? TRACK_PREROLL_MS : 0L, updated.epochSequence());
         return updated;
     }
 
@@ -233,7 +235,7 @@ public class RoomService {
     public Optional<QueuedTrack> skipTrack(String roomId, String userId) {
         Room room = getRoomOrThrow(roomId);
         validateAuthority(room, userId, "SKIP");
-        long now = clockSyncService.getCurrentServerEpochMs();
+        long now = clockSyncService.getCurrentServerEpochMs() + TRACK_PREROLL_MS;
         Optional<QueuedTrack> next = room.dequeueNextTrack(now);
         commandProcessedCounter.increment();
         if (next.isPresent()) {
