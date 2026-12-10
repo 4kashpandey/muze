@@ -1,4 +1,4 @@
-# muze. — Real-Time Synchronized Music Lounge Platform
+# muze. — Real-Time Synchronized Music Platform
 
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-muze--7qo0.onrender.com-brightgreen?logo=render&logoColor=white)](https://muze-7qo0.onrender.com)
 [![Muze Continuous Integration](https://github.com/4kashpandey/muze/actions/workflows/ci.yml/badge.svg)](https://github.com/4kashpandey/muze/actions/workflows/ci.yml)
@@ -10,12 +10,13 @@
 
 > **Live App:** **[https://muze-7qo0.onrender.com](https://muze-7qo0.onrender.com)** *(Hosted on Render Free Tier + Neon PostgreSQL — first request after 15 mins of inactivity takes ~30–50s to wake up.)*
 
-**muze.** is a real-time, multi-user synchronized music lounge built with **Java 21 (Virtual Threads)** and **Spring Boot**. Hosts can create public or private rooms, search and stream tracks via **Audius**, and keep all connected browsers/phones in sync using **Cristian's clock calibration**, an **anchor-based timeline**, and client-side drift correction.
+**muze.** is a real-time, multi-user synchronized music app built with **Java 21 (Virtual Threads)** and **Spring Boot**. Hosts can create public or private rooms, search and stream tracks via **Audius**, and keep all connected browsers/phones in sync using **Cristian's clock calibration**, an **anchor-based timeline**, and client-side drift correction.
 
 ---
 
 ## Table of Contents
 
+- [UI Preview](#ui-preview)
 - [Core Engineering Highlights](#core-engineering-highlights)
 - [System Architecture](#system-architecture)
 - [Synchronization Engine & Protocol](#synchronization-engine--protocol)
@@ -29,15 +30,32 @@
 
 ---
 
+## UI Preview
+
+### Synced Lounge Player & Live Telemetry (Desktop)
+Real-time telemetry (`RTT Latency`, `Clock Skew Θ`, `Sync Drift Δ`, `Phase Lock`, and drift correction `Nudges`), shared queue, and Audius search running in a live room:
+
+<p align="center">
+  <img src="docs/images/player-telemetry-desktop.png" alt="Muze Desktop Lounge Player and Live Sync Telemetry" width="900">
+</p>
+
+### Entry & Live Lounges (Desktop & Mobile)
+
+| Authentication & Guest Entry (Desktop) | Live Lounges Lobby (Mobile) |
+| :---: | :---: |
+| <img src="docs/images/auth-desktop.png" alt="Muze Sign Up and Guest Entry Screen" width="600"> | <img src="docs/images/lounges-mobile.jpeg" alt="Muze Live Lounges Mobile View" width="240"> |
+
+---
+
 ## Core Engineering Highlights
 
-- **Anchor-Based Timeline:** Instead of polling playback position every 100ms, the server stores an immutable `AnchorTimeline` snapshot and broadcasts only state transitions (`PLAY`, `PAUSE`, `SEEK`, `SELECT_TRACK`) with an `epochSequence` counter. Clients calculate the current track position locally.
+- **Anchor-Based Timeline & Pre-Roll Buffer:** Instead of polling playback position every 100ms, the server stores an immutable `AnchorTimeline` snapshot and broadcasts only state transitions (`PLAY`, `PAUSE`, `SEEK`, `SELECT_TRACK`) with an `epochSequence` counter. Clients calculate the current track position locally. Track autoplays and queue skips schedule a **1.5s pre-roll buffer** (`TRACK_PREROLL_MS = 1500`) while clients hold cleanly at `0:00` so stream buffering does not clip track intros.
 - **Cristian's Clock Calibration:** On connection (and every 30s), clients send 5 `CLOCK_SYNC_REQUEST` probes spaced 100ms apart, pick the lowest-RTT sample to filter network spikes, and compute the server clock offset $\theta$.
 - **Client Drift Correction:** Every 300ms, listeners compare local `<audio>.currentTime` against the expected server position (`< 50ms` no change, `50–200ms` nudged at `1.03x`/`0.97x`, `200–400ms` nudged at `1.05x`/`0.95x`, `> 400ms` hard seek with a 3s cooldown).
 - **WebSocket Backpressure Protection:** `SessionRegistry` wraps registered `WebSocketSession` instances in Spring's `ConcurrentWebSocketSessionDecorator` (**256 KB** send buffer cap, **5,000 ms** send timeout) and routes both `broadcastToRoom` and registered `sendToSession` calls through it so slow clients cannot crash the server or collide on concurrent sends.
 - **Direct Cloud Streaming via Audius:** `AudiusService` handles search, trending tracks, and metadata lookups (with a 15-minute in-memory TTL cache) while audio streams directly from Audius CDN nodes to client browsers without passing audio bytes through this server.
 - **Automatic Host Failover & Room Cleanup:** If a host leaves, `Room.removeParticipant()` promotes the earliest-joined participant flagged `!isGuest` to `HOST` (never guests) and prevents duplicate usernames from evicting active hosts. Rooms with zero `!isGuest` participants remaining are automatically removed and broadcast `ROOM_CLOSED`.
-- **Stateless JWT Auth & WebSocket Access Control:** HMAC-SHA256 JWTs (`jjwt`) and BCrypt password hashing (cost 12), backed by local H2 file storage for dev and PostgreSQL in production (`prod` on Render + Neon). `RoomController` binds authenticated room creators to their signed JWT `userId` (and rejects blank private-room passcodes), while `MuzeHandshakeInterceptor` enforces private-room passcodes (`403 Forbidden`), room existence (`404 Not Found`), and JWT signature checks during the `/ws` upgrade (`isGuest` cannot be spoofed by clients).
+- **Stateless JWT Auth & WebSocket Access Control:** HMAC-SHA256 JWTs (`jjwt`) and BCrypt password hashing (cost 10, tuned for responsive logins alongside button loading feedback and descriptive validation error responses), backed by local H2 file storage for dev and PostgreSQL in production (`prod` on Render + Neon). `RoomController` binds authenticated room creators to their signed JWT `userId` (and rejects blank private-room passcodes), while `MuzeHandshakeInterceptor` enforces private-room passcodes (`403 Forbidden`), room existence (`404 Not Found`), and JWT signature checks during the `/ws` upgrade (`isGuest` cannot be spoofed by clients).
 
 ---
 
@@ -92,7 +110,9 @@ flowchart LR
 
 Rather than streaming continuous position ticks, `AnchorTimeline` stores an immutable snapshot $(P_0, t_0, r, \text{status}, \text{epoch})$ and calculates position at any server timestamp $t_{\text{server}}$ as:
 
-$$P(t) = \begin{cases} P_0 + (t_{\text{server}} - t_0) \times r & \text{if status} = \text{PLAYING} \\ P_0 & \text{if status} = \text{PAUSED} \end{cases}$$
+$$P(t) = \begin{cases} P_0 + \max(0, t_{\text{server}} - t_0) \times r & \text{if status} = \text{PLAYING} \\ P_0 & \text{if status} = \text{PAUSED} \end{cases}$$
+
+*(During a track switch or queue skip, $t_0$ includes a `1,500 ms` pre-roll lead time so $\max(0, t_{\text{server}} - t_0)$ holds position cleanly at `0:00` while browsers buffer the stream.)*
 
 Every room timeline update executes lock-free via `AtomicReference<AnchorTimeline>.updateAndGet(...)`.
 
@@ -141,7 +161,7 @@ sequenceDiagram
 | **Host Disconnect / Orphaned Rooms** | Synchronized failover promoting earliest-joined non-guest participant; guest-only rooms auto-close with `ROOM_CLOSED` | [Room.java](src/main/java/com/muze/domain/model/Room.java), [MuzeWebSocketHandler.java](src/main/java/com/muze/websocket/MuzeWebSocketHandler.java) |
 | **Concurrency & Container RAM** | Java 21 Virtual Threads (`spring.threads.virtual.enabled=true`) + G1GC (`-XX:MaxRAMPercentage=65.0`) tuned for 512 MB containers | [application.yml](src/main/resources/application.yml), [Dockerfile](Dockerfile) |
 | **External API Rate Limiting** | In-memory 15-minute TTL cache on search queries (`500` entries) and tracks (`1000` entries) with 4s/6s HTTP timeouts | [AudiusService.java](src/main/java/com/muze/service/audius/AudiusService.java) |
-| **Password, Token & `/ws` Security** | Salted BCrypt (`strength=12`), HMAC-SHA256 JWT (`24h` expiry) via `OncePerRequestFilter`, signed creator IDs, and handshake JWT/passcode enforcement | [AuthService.java](src/main/java/com/muze/service/security/AuthService.java), [JwtService.java](src/main/java/com/muze/service/security/JwtService.java), [MuzeHandshakeInterceptor.java](src/main/java/com/muze/websocket/MuzeHandshakeInterceptor.java) |
+| **Password, Token & `/ws` Security** | Salted BCrypt (`strength=10`), field-level validation feedback, HMAC-SHA256 JWT (`24h` expiry) via `OncePerRequestFilter`, signed creator IDs, and handshake JWT/passcode enforcement | [AuthService.java](src/main/java/com/muze/service/security/AuthService.java), [JwtService.java](src/main/java/com/muze/service/security/JwtService.java), [MuzeHandshakeInterceptor.java](src/main/java/com/muze/websocket/MuzeHandshakeInterceptor.java) |
 
 ---
 
@@ -155,7 +175,7 @@ muze/
 │   ├── MuzeApplication.java                 # Spring Boot entry point
 │   ├── config/
 │   │   ├── JacksonConfig.java               # Primary ObjectMapper (FAIL_ON_UNKNOWN_PROPERTIES=false)
-│   │   ├── SecurityConfig.java              # Stateless SecurityFilterChain, CORS, BCryptPasswordEncoder(12)
+│   │   ├── SecurityConfig.java              # Stateless SecurityFilterChain, CORS, BCryptPasswordEncoder(10)
 │   │   └── WebSocketConfig.java             # Registers /ws handler & handshake interceptor
 │   ├── domain/
 │   │   ├── model/                           # AnchorTimeline, Room, Participant, ParticipantRole,
@@ -179,7 +199,8 @@ muze/
 ├── src/main/resources/
 │   ├── application.yml                      # Default (H2 file DB) & 'prod' (PostgreSQL) profiles + sync tuning
 │   └── static/                              # index.html, css/app.css, js/{app,ws-client,clock-sync,audio-drift-engine}.js
-├── src/test/java/com/muze/                  # 46 JUnit 5 unit & WebSocket integration tests
+├── src/test/java/com/muze/                  # 48 JUnit 5 unit & WebSocket integration tests
+├── docs/images/                             # Desktop & mobile UI screenshots rendered in README
 ├── load-tests/
 │   └── ws-load-test.js                      # k6 WebSocket stress test (100 concurrent VUs)
 ├── Dockerfile                               # Multi-stage build (Maven 3.9.9 -> Temurin 21 JRE, non-root user)
@@ -197,7 +218,7 @@ muze/
 
 | Endpoint | Method | Access | Description |
 | :--- | :---: | :---: | :--- |
-| `/api/v1/auth/register` | `POST` | Public | Registers a verified user (`ROLE_USER`), hashes password with BCrypt, returns JWT |
+| `/api/v1/auth/register` | `POST` | Public | Registers a verified user (`ROLE_USER`), hashes password with BCrypt, returns JWT (or descriptive `400` field error) |
 | `/api/v1/auth/login` | `POST` | Public | Authenticates via username or email, returns JWT |
 | `/api/v1/auth/me` | `GET` | Bearer JWT | Validates current JWT and returns username/authorities |
 | `/api/v1/rooms` | `POST` | Bearer JWT | Creates a public or private room (`401` if unauthenticated, `400` if private passcode is blank; binds signed JWT `userId`) |
@@ -273,7 +294,7 @@ muze/
 ./mvnw clean test --batch-mode
 ```
 
-The suite contains **46 JUnit 5 unit and integration tests**:
+The suite contains **48 JUnit 5 unit and integration tests**:
 
 | Test Class | Tests | Coverage |
 | :--- | :---: | :--- |
@@ -283,9 +304,10 @@ The suite contains **46 JUnit 5 unit and integration tests**:
 | `AuthServiceTest` | 4 | BCrypt registration, duplicate rejection, login verification |
 | `JwtServiceTest` | 4 | Token generation, claims parsing, tampered-signature & short-secret rejection |
 | `AudiusServiceTest` | 2 | Short-query guard, null/blank ID validation |
+| `AuthControllerTest` | 1 | Descriptive validation error messages on invalid registration input |
 | `AudiusControllerTest` | 1 | Search & trending endpoint delegation |
 | `RoomControllerTest` | 4 | Auth enforcement (`401`), signed creator ID, blank passcode rejection, room visibility |
-| `RoomServiceTest` | 6 | Playback authority, queue commands, leader election, guest-only room pruning |
+| `RoomServiceTest` | 7 | Playback authority, `1.5s` autoplay pre-roll buffer, queue commands, leader election, guest-only room pruning |
 | `MuzeHandshakeInterceptorTest` | 6 | JWT enforcement, guest `userId` anti-spoofing, private passcodes, 404 check |
 | `MuzeWebSocketIntegrationTest` | 3 | Live `/ws` sync, clock probe, multi-client `COMMAND_PLAY` broadcast, `403` rejection |
 | `MuzeApplicationTests` | 1 | Full Spring Boot application context startup |
