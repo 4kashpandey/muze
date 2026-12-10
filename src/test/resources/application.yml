@@ -4,11 +4,23 @@ spring:
     driver-class-name: org.h2.Driver
     username: sa
     password:
+  jpa:
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true
   h2:
     console:
       enabled: false
 
+management:
+  health:
+    redis:
+      enabled: false
+
 muze:
+  redis:
+    enabled: false
   security:
     jwt:
       secret: muze-ci-test-only-jwt-signing-secret-at-least-32-bytes!

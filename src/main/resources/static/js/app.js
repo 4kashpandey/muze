@@ -152,6 +152,12 @@ document.addEventListener('DOMContentLoaded', () => {
             userAvatar.textContent = cleanName.charAt(0).toUpperCase();
             if (greetingBadge) greetingBadge.textContent = (currentUser.isGuest) ? 'Guest Account' : 'Verified Member';
             fetchActiveRooms();
+            if (!currentUser.isGuest && currentUser.token) {
+                if (myPlaylistsSection) myPlaylistsSection.classList.remove('hidden');
+                fetchMyPlaylists();
+            } else if (myPlaylistsSection) {
+                myPlaylistsSection.classList.add('hidden');
+            }
         } else if (viewName === 'player') {
             if (loungeContainer) loungeContainer.classList.remove('hidden');
             if (viewPlayer) viewPlayer.classList.remove('hidden');
@@ -696,6 +702,9 @@ document.addEventListener('DOMContentLoaded', () => {
         displayRoomType.textContent = (currentUser.isPublic === false) ? 'PRIVATE' : 'PUBLIC';
         displayRoomType.className = `type-pill ${currentUser.isPublic === false ? 'private' : 'public'}`;
         updateRoleBadge(currentUser.role);
+        if (btnOpenQueuePlaylist) {
+            btnOpenQueuePlaylist.classList.toggle('hidden', currentUser.isGuest || !currentUser.token);
+        }
 
         // Reset player UI to clean idle state
         trackTitle.textContent = 'No track playing';
@@ -814,6 +823,9 @@ document.addEventListener('DOMContentLoaded', () => {
             if (me && me.role !== currentUser.role) {
                 currentUser.role = me.role;
                 updateRoleBadge(currentUser.role);
+        if (btnOpenQueuePlaylist) {
+            btnOpenQueuePlaylist.classList.toggle('hidden', currentUser.isGuest || !currentUser.token);
+        }
             }
         });
 
@@ -1116,6 +1128,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             const artUrl = trk.artworkUrl || DEFAULT_VINYL_ARTWORK;
             const durSec = trk.durationMs ? Math.round(trk.durationMs / 1000) : 180;
+            const canSave = !currentUser.isGuest && !!currentUser.token;
 
             card.innerHTML = `
                 <img class="track-thumb" src="${escapeHtml(artUrl)}" alt="Cover" onerror="this.src='${DEFAULT_VINYL_ARTWORK}'">
@@ -1125,10 +1138,21 @@ document.addEventListener('DOMContentLoaded', () => {
                 </div>
                 <span class="track-meta-duration">${formatTime(durSec)}</span>
                 <div class="track-actions" style="display: flex; align-items: center; gap: 8px;">
+                    ${canSave ? '<button class="btn-save-track" title="Save to personal playlist">♡ Save</button>' : ''}
                     <button class="btn-add-queue" title="Add song to queue">+ Add</button>
                     ${isHost ? '<button class="btn-track-play" title="Play immediately">▶ Play</button>' : ''}
                 </div>
             `;
+
+            if (canSave) {
+                const btnSave = card.querySelector('.btn-save-track');
+                if (btnSave) {
+                    btnSave.addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        openSaveToPlaylistModal(trk);
+                    });
+                }
+            }
 
             const btnAdd = card.querySelector('.btn-add-queue');
             btnAdd.addEventListener('click', (e) => {
@@ -1204,6 +1228,298 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function escapeHtml(str) {
-        return (str || '').replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        return (str || '')
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#39;");
     }
+
+    // --- Personal Playlists & Batch Room Queuing ---
+    const myPlaylistsSection = document.getElementById('my-playlists-section');
+    const myPlaylistsGrid = document.getElementById('my-playlists-grid');
+    const playlistsCountBadge = document.getElementById('playlists-count-badge');
+    const inputNewPlaylistName = document.getElementById('input-new-playlist-name');
+    const btnCreatePlaylist = document.getElementById('btn-create-playlist');
+
+    const modalPlaylistDetail = document.getElementById('modal-playlist-detail');
+    const modalPlaylistDetailTitle = document.getElementById('modal-playlist-detail-title');
+    const modalPlaylistTracksList = document.getElementById('modal-playlist-tracks-list');
+    const modalPlaylistEmpty = document.getElementById('modal-playlist-empty');
+    const btnClosePlaylistDetail = document.getElementById('btn-close-playlist-detail');
+    const btnClosePlaylistDetailFooter = document.getElementById('btn-close-playlist-detail-footer');
+
+    const modalSaveToPlaylist = document.getElementById('modal-save-to-playlist');
+    const saveTrackLabel = document.getElementById('save-track-label');
+    const inputQuickPlaylistName = document.getElementById('input-quick-playlist-name');
+    const btnQuickCreateSave = document.getElementById('btn-quick-create-save');
+    const savePlaylistChoices = document.getElementById('save-playlist-choices');
+    const btnCloseSavePlaylist = document.getElementById('btn-close-save-playlist');
+
+    const btnOpenQueuePlaylist = document.getElementById('btn-open-queue-playlist');
+    const modalQueuePlaylist = document.getElementById('modal-queue-playlist');
+    const queuePlaylistChoices = document.getElementById('queue-playlist-choices');
+    const btnCloseQueuePlaylist = document.getElementById('btn-close-queue-playlist');
+
+    let userPlaylists = [];
+    let pendingTrackToSave = null;
+
+    function authHeaders() {
+        return {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${currentUser.token}`
+        };
+    }
+
+    async function fetchMyPlaylists() {
+        if (currentUser.isGuest || !currentUser.token) return [];
+        try {
+            const res = await fetch('/api/v1/playlists', {
+                headers: { 'Authorization': `Bearer ${currentUser.token}` }
+            });
+            if (res.ok) {
+                userPlaylists = await res.json();
+                renderMyPlaylists();
+                return userPlaylists;
+            }
+        } catch (e) {
+            console.error('Failed to fetch playlists:', e);
+        }
+        return [];
+    }
+
+    function renderMyPlaylists() {
+        if (!myPlaylistsGrid || !playlistsCountBadge) return;
+        playlistsCountBadge.textContent = `${userPlaylists.length} playlist${userPlaylists.length === 1 ? '' : 's'}`;
+        if (userPlaylists.length === 0) {
+            myPlaylistsGrid.innerHTML = '<div class="empty-state">No playlists yet. Create one above and save songs inside any lounge.</div>';
+            return;
+        }
+        myPlaylistsGrid.innerHTML = '';
+        userPlaylists.forEach(pl => {
+            const card = document.createElement('div');
+            card.className = 'playlist-card';
+            card.innerHTML = `
+                <div class="playlist-card-head">
+                    <div>
+                        <div class="playlist-card-name">${escapeHtml(pl.name)}</div>
+                        <div class="playlist-card-meta">${pl.trackCount} track${pl.trackCount === 1 ? '' : 's'}</div>
+                    </div>
+                </div>
+                <div class="playlist-card-actions">
+                    <button class="btn btn-secondary btn-sm btn-view-pl" type="button">View Tracks</button>
+                    <button class="btn btn-secondary btn-sm btn-delete-pl" type="button" title="Delete playlist">Delete</button>
+                </div>
+            `;
+            card.querySelector('.btn-view-pl').addEventListener('click', () => openPlaylistDetailModal(pl.id));
+            card.querySelector('.btn-delete-pl').addEventListener('click', async () => {
+                if (!confirm(`Delete playlist "${pl.name}"?`)) return;
+                const res = await fetch(`/api/v1/playlists/${pl.id}`, {
+                    method: 'DELETE',
+                    headers: { 'Authorization': `Bearer ${currentUser.token}` }
+                });
+                if (res.ok) {
+                    await fetchMyPlaylists();
+                }
+            });
+            myPlaylistsGrid.appendChild(card);
+        });
+    }
+
+    if (btnCreatePlaylist) {
+        btnCreatePlaylist.addEventListener('click', async () => {
+            const name = inputNewPlaylistName ? inputNewPlaylistName.value.trim() : '';
+            if (!name || currentUser.isGuest || !currentUser.token) return;
+            btnCreatePlaylist.disabled = true;
+            try {
+                const res = await fetch('/api/v1/playlists', {
+                    method: 'POST',
+                    headers: authHeaders(),
+                    body: JSON.stringify({ name })
+                });
+                const data = await res.json();
+                if (res.ok) {
+                    if (inputNewPlaylistName) inputNewPlaylistName.value = '';
+                    await fetchMyPlaylists();
+                } else {
+                    alert(data.error || 'Could not create playlist');
+                }
+            } finally {
+                btnCreatePlaylist.disabled = false;
+            }
+        });
+    }
+
+    async function openPlaylistDetailModal(playlistId) {
+        if (!modalPlaylistDetail) return;
+        const res = await fetch(`/api/v1/playlists/${playlistId}`, {
+            headers: { 'Authorization': `Bearer ${currentUser.token}` }
+        });
+        if (!res.ok) return;
+        const detail = await res.json();
+        modalPlaylistDetailTitle.textContent = detail.name;
+        modalPlaylistTracksList.innerHTML = '';
+        if (!detail.tracks || detail.tracks.length === 0) {
+            modalPlaylistTracksList.classList.add('hidden');
+            modalPlaylistEmpty.classList.remove('hidden');
+        } else {
+            modalPlaylistEmpty.classList.add('hidden');
+            modalPlaylistTracksList.classList.remove('hidden');
+            detail.tracks.forEach((t, idx) => {
+                const li = document.createElement('li');
+                li.className = 'queue-item';
+                const art = t.artworkUrl || DEFAULT_VINYL_ARTWORK;
+                li.innerHTML = `
+                    <span class="queue-index">#${idx + 1}</span>
+                    <img class="queue-thumb" src="${escapeHtml(art)}" alt="Cover" onerror="this.src='${DEFAULT_VINYL_ARTWORK}'">
+                    <div class="queue-info">
+                        <span class="queue-title">${escapeHtml(t.title)}</span>
+                        <span class="queue-sub">${escapeHtml(t.artist)}</span>
+                    </div>
+                    <button class="btn-remove-queue" title="Remove from playlist" type="button">✕</button>
+                `;
+                li.querySelector('.btn-remove-queue').addEventListener('click', async () => {
+                    const delRes = await fetch(`/api/v1/playlists/${playlistId}/tracks/${t.id}`, {
+                        method: 'DELETE',
+                        headers: { 'Authorization': `Bearer ${currentUser.token}` }
+                    });
+                    if (delRes.ok) {
+                        await fetchMyPlaylists();
+                        await openPlaylistDetailModal(playlistId);
+                    }
+                });
+                modalPlaylistTracksList.appendChild(li);
+            });
+        }
+        modalPlaylistDetail.classList.remove('hidden');
+    }
+
+    if (btnClosePlaylistDetail) btnClosePlaylistDetail.addEventListener('click', () => modalPlaylistDetail.classList.add('hidden'));
+    if (btnClosePlaylistDetailFooter) btnClosePlaylistDetailFooter.addEventListener('click', () => modalPlaylistDetail.classList.add('hidden'));
+
+    async function openSaveToPlaylistModal(trk) {
+        pendingTrackToSave = trk;
+        if (saveTrackLabel) saveTrackLabel.textContent = `${trk.title} — ${trk.artist || 'Unknown'}`;
+        await fetchMyPlaylists();
+        savePlaylistChoices.innerHTML = '';
+        if (userPlaylists.length === 0) {
+            savePlaylistChoices.innerHTML = '<div class="empty-state">No playlists yet. Create one above to save this song.</div>';
+        } else {
+            userPlaylists.forEach(pl => {
+                const row = document.createElement('div');
+                row.className = 'playlist-choice-row';
+                row.innerHTML = `
+                    <div class="playlist-choice-info">
+                        <div class="playlist-choice-name">${escapeHtml(pl.name)}</div>
+                        <div class="playlist-choice-count">${pl.trackCount} track${pl.trackCount === 1 ? '' : 's'}</div>
+                    </div>
+                    <button class="btn btn-primary btn-sm" type="button">Save Here</button>
+                `;
+                row.querySelector('button').addEventListener('click', async () => {
+                    await savePendingTrackToPlaylist(pl.id);
+                });
+                savePlaylistChoices.appendChild(row);
+            });
+        }
+        modalSaveToPlaylist.classList.remove('hidden');
+    }
+
+    async function savePendingTrackToPlaylist(playlistId) {
+        if (!pendingTrackToSave) return;
+        const trk = pendingTrackToSave;
+        const streamUrl = trk.streamUrl || trk.effectiveStreamUrl || `/api/v1/tracks/${trk.id}/stream`;
+        const res = await fetch(`/api/v1/playlists/${playlistId}/tracks`, {
+            method: 'POST',
+            headers: authHeaders(),
+            body: JSON.stringify({
+                trackId: trk.id,
+                title: trk.title,
+                artist: trk.artist || 'Unknown Artist',
+                artworkUrl: trk.artworkUrl || null,
+                durationMs: trk.durationMs || 180000,
+                streamUrl
+            })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+            modalSaveToPlaylist.classList.add('hidden');
+            pendingTrackToSave = null;
+            fetchMyPlaylists();
+        } else {
+            alert(data.error || 'Could not save track to playlist');
+        }
+    }
+
+    if (btnQuickCreateSave) {
+        btnQuickCreateSave.addEventListener('click', async () => {
+            const name = inputQuickPlaylistName ? inputQuickPlaylistName.value.trim() : '';
+            if (!name || !pendingTrackToSave) return;
+            const res = await fetch('/api/v1/playlists', {
+                method: 'POST',
+                headers: authHeaders(),
+                body: JSON.stringify({ name })
+            });
+            const created = await res.json();
+            if (res.ok && created.id) {
+                if (inputQuickPlaylistName) inputQuickPlaylistName.value = '';
+                await savePendingTrackToPlaylist(created.id);
+            } else {
+                alert(created.error || 'Could not create playlist');
+            }
+        });
+    }
+
+    if (btnCloseSavePlaylist) btnCloseSavePlaylist.addEventListener('click', () => modalSaveToPlaylist.classList.add('hidden'));
+
+    if (btnOpenQueuePlaylist) {
+        btnOpenQueuePlaylist.addEventListener('click', async () => {
+            await fetchMyPlaylists();
+            queuePlaylistChoices.innerHTML = '';
+            if (userPlaylists.length === 0) {
+                queuePlaylistChoices.innerHTML = '<div class="empty-state">You have no saved playlists yet. Save songs from Search first!</div>';
+            } else {
+                const isHost = isHostOrCoHost();
+                userPlaylists.forEach(pl => {
+                    const row = document.createElement('div');
+                    row.className = 'playlist-choice-row';
+                    row.innerHTML = `
+                        <div class="playlist-choice-info">
+                            <div class="playlist-choice-name">${escapeHtml(pl.name)}</div>
+                            <div class="playlist-choice-count">${pl.trackCount} track${pl.trackCount === 1 ? '' : 's'}</div>
+                        </div>
+                        <div class="playlist-choice-btns">
+                            <button class="btn btn-secondary btn-sm btn-q-only" type="button" ${pl.trackCount === 0 ? 'disabled' : ''}>Queue All</button>
+                            ${isHost ? `<button class="btn btn-primary btn-sm btn-stream-now" type="button" ${pl.trackCount === 0 ? 'disabled' : ''}>▶ Stream Now</button>` : ''}
+                        </div>
+                    `;
+                    row.querySelector('.btn-q-only').addEventListener('click', () => queuePlaylistIntoRoom(pl.id, false));
+                    if (isHost) {
+                        row.querySelector('.btn-stream-now').addEventListener('click', () => queuePlaylistIntoRoom(pl.id, true));
+                    }
+                    queuePlaylistChoices.appendChild(row);
+                });
+            }
+            modalQueuePlaylist.classList.remove('hidden');
+        });
+    }
+
+    async function queuePlaylistIntoRoom(playlistId, autoplayFirst) {
+        if (!currentUser.roomId || !currentUser.token) return;
+        const res = await fetch(`/api/v1/rooms/${encodeURIComponent(currentUser.roomId)}/queue-playlist/${playlistId}?autoplayFirst=${autoplayFirst}`, {
+            method: 'POST',
+            headers: authHeaders()
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+            modalQueuePlaylist.classList.add('hidden');
+            if (data.skippedCount > 0) {
+                alert(`Queued ${data.addedCount} tracks (${data.skippedCount} skipped because room queue hit the 50-track limit).`);
+            }
+        } else {
+            alert(data.error || 'Could not queue playlist into room');
+        }
+    }
+
+    if (btnCloseQueuePlaylist) btnCloseQueuePlaylist.addEventListener('click', () => modalQueuePlaylist.classList.add('hidden'));
 });

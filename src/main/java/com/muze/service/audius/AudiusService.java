@@ -1,10 +1,14 @@
 package com.muze.service.audius;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.muze.domain.model.TrackMetadata;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
@@ -30,10 +34,15 @@ public class AudiusService {
     private static final int MAX_QUERY_CACHE_SIZE = 500;
     private static final int MAX_TRACK_CACHE_SIZE = 1000;
 
+    private static final String REDIS_QUERY_PREFIX = "muze:audius:query:";
+    private static final String REDIS_TRACK_PREFIX = "muze:audius:track:";
+
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
+    private final StringRedisTemplate redisTemplate;
+    private final boolean redisEnabled;
 
-    // In-memory cache for query results and track lookups
+    // Local fallback cache for query results and track lookups
     private final Map<String, CacheItem<List<TrackMetadata>>> queryCache = new ConcurrentHashMap<>();
     private final Map<String, CacheItem<TrackMetadata>> trackCache = new ConcurrentHashMap<>();
 
@@ -44,11 +53,22 @@ public class AudiusService {
     }
 
     public AudiusService() {
-        this(new ObjectMapper());
+        this(new ObjectMapper(), null, false);
     }
 
     public AudiusService(ObjectMapper objectMapper) {
+        this(objectMapper, null, false);
+    }
+
+    @Autowired
+    public AudiusService(
+            ObjectMapper objectMapper,
+            @Autowired(required = false) StringRedisTemplate redisTemplate,
+            @Value("${muze.redis.enabled:false}") boolean redisEnabled
+    ) {
         this.objectMapper = (objectMapper != null) ? objectMapper : new ObjectMapper();
+        this.redisTemplate = redisTemplate;
+        this.redisEnabled = redisEnabled && redisTemplate != null;
 
         SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
         requestFactory.setConnectTimeout(Duration.ofSeconds(4));
@@ -70,9 +90,9 @@ public class AudiusService {
         }
 
         String normalizedKey = query.trim().toLowerCase() + ":" + limit;
-        CacheItem<List<TrackMetadata>> cached = queryCache.get(normalizedKey);
-        if (cached != null && !cached.isExpired()) {
-            return cached.data();
+        List<TrackMetadata> cached = getCachedQuery(normalizedKey);
+        if (cached != null) {
+            return cached;
         }
 
         try {
@@ -87,11 +107,7 @@ public class AudiusService {
                     .body(String.class);
 
             List<TrackMetadata> results = parseTracksResponse(response);
-
-            if (queryCache.size() > MAX_QUERY_CACHE_SIZE) {
-                queryCache.clear();
-            }
-            queryCache.put(normalizedKey, new CacheItem<>(results, Instant.now().plus(CACHE_TTL)));
+            putCachedQuery(normalizedKey, results);
 
             return results;
         } catch (Exception e) {
@@ -105,9 +121,9 @@ public class AudiusService {
      */
     public List<TrackMetadata> getTrendingTracks(int limit) {
         String key = "trending:" + limit;
-        CacheItem<List<TrackMetadata>> cached = queryCache.get(key);
-        if (cached != null && !cached.isExpired()) {
-            return cached.data();
+        List<TrackMetadata> cached = getCachedQuery(key);
+        if (cached != null) {
+            return cached;
         }
 
         try {
@@ -122,7 +138,7 @@ public class AudiusService {
 
             List<TrackMetadata> results = parseTracksResponse(response);
 
-            queryCache.put(key, new CacheItem<>(results, Instant.now().plus(CACHE_TTL)));
+            putCachedQuery(key, results);
             return results;
         } catch (Exception e) {
             log.warn("Audius trending fetch failed: {}", e.getMessage());
@@ -138,9 +154,9 @@ public class AudiusService {
             return Optional.empty();
         }
 
-        CacheItem<TrackMetadata> cached = trackCache.get(trackId);
-        if (cached != null && !cached.isExpired()) {
-            return Optional.of(cached.data());
+        TrackMetadata cached = getCachedTrack(trackId);
+        if (cached != null) {
+            return Optional.of(cached);
         }
 
         try {
@@ -160,10 +176,7 @@ public class AudiusService {
 
             TrackMetadata track = parseSingleTrack(data);
             if (track != null) {
-                if (trackCache.size() > MAX_TRACK_CACHE_SIZE) {
-                    trackCache.clear();
-                }
-                trackCache.put(trackId, new CacheItem<>(track, Instant.now().plus(CACHE_TTL)));
+                putCachedTrack(trackId, track);
                 return Optional.of(track);
             }
         } catch (Exception e) {
@@ -171,6 +184,68 @@ public class AudiusService {
         }
 
         return Optional.empty();
+    }
+
+    private List<TrackMetadata> getCachedQuery(String key) {
+        if (redisEnabled) {
+            try {
+                String json = redisTemplate.opsForValue().get(REDIS_QUERY_PREFIX + key);
+                if (json != null && !json.isBlank()) {
+                    return objectMapper.readValue(json, new TypeReference<>() {});
+                }
+            } catch (Exception e) {
+                log.debug("Redis query cache read fallback for [{}]: {}", key, e.getMessage());
+            }
+        }
+        CacheItem<List<TrackMetadata>> cached = queryCache.get(key);
+        return (cached != null && !cached.isExpired()) ? cached.data() : null;
+    }
+
+    private void putCachedQuery(String key, List<TrackMetadata> results) {
+        if (redisEnabled) {
+            try {
+                String json = objectMapper.writeValueAsString(results);
+                redisTemplate.opsForValue().set(REDIS_QUERY_PREFIX + key, json, CACHE_TTL);
+                return;
+            } catch (Exception e) {
+                log.debug("Redis query cache write fallback for [{}]: {}", key, e.getMessage());
+            }
+        }
+        if (queryCache.size() > MAX_QUERY_CACHE_SIZE) {
+            queryCache.clear();
+        }
+        queryCache.put(key, new CacheItem<>(results, Instant.now().plus(CACHE_TTL)));
+    }
+
+    private TrackMetadata getCachedTrack(String trackId) {
+        if (redisEnabled) {
+            try {
+                String json = redisTemplate.opsForValue().get(REDIS_TRACK_PREFIX + trackId);
+                if (json != null && !json.isBlank()) {
+                    return objectMapper.readValue(json, TrackMetadata.class);
+                }
+            } catch (Exception e) {
+                log.debug("Redis track cache read fallback for [{}]: {}", trackId, e.getMessage());
+            }
+        }
+        CacheItem<TrackMetadata> cached = trackCache.get(trackId);
+        return (cached != null && !cached.isExpired()) ? cached.data() : null;
+    }
+
+    private void putCachedTrack(String trackId, TrackMetadata track) {
+        if (redisEnabled) {
+            try {
+                String json = objectMapper.writeValueAsString(track);
+                redisTemplate.opsForValue().set(REDIS_TRACK_PREFIX + trackId, json, CACHE_TTL);
+                return;
+            } catch (Exception e) {
+                log.debug("Redis track cache write fallback for [{}]: {}", trackId, e.getMessage());
+            }
+        }
+        if (trackCache.size() > MAX_TRACK_CACHE_SIZE) {
+            trackCache.clear();
+        }
+        trackCache.put(trackId, new CacheItem<>(track, Instant.now().plus(CACHE_TTL)));
     }
 
     private List<TrackMetadata> parseTracksResponse(String jsonResponse) {

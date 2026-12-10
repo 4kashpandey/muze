@@ -1,6 +1,7 @@
 package com.muze.config;
 
 import com.muze.service.security.JwtAuthenticationFilter;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -57,11 +58,18 @@ public class SecurityConfig {
                         .requestMatchers("/ws/**").permitAll()
                         // Observability & in-memory H2 DB Console
                         .requestMatchers("/actuator/**", "/h2-console/**").permitAll()
-                        // Creating a room requires an authenticated account
+                        // Creating a room, queuing a personal playlist, and managing personal playlists require an authenticated JWT
                         .requestMatchers(HttpMethod.POST, "/api/v1/rooms").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/rooms/*/queue-playlist/*").authenticated()
+                        .requestMatchers("/api/v1/playlists/**").authenticated()
                         // Any other request allowed by default
                         .anyRequest().permitAll()
                 )
+                .exceptionHandling(ex -> ex.authenticationEntryPoint((req, res, authException) -> {
+                    res.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                    res.setContentType("application/json");
+                    res.getWriter().write("{\"error\":\"Authentication required\"}");
+                }))
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
                 .build();
     }

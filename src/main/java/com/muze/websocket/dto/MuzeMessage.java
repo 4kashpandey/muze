@@ -1,6 +1,8 @@
 package com.muze.websocket.dto;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.muze.domain.model.AnchorTimeline;
+import com.muze.domain.model.Room;
 
 import java.util.List;
 
@@ -149,6 +151,41 @@ public record MuzeMessage(
                 null, null, null,
                 queue
         );
+    }
+
+    public static MuzeMessage syncStateFromRoom(Room room, long serverEpochTime) {
+        AnchorTimeline timeline = room.getTimeline();
+        return syncState(
+                room.getRoomId(),
+                room.getCurrentTrackId(),
+                room.getCurrentTrackUrl(),
+                room.getCurrentTrackTitle(),
+                room.getCurrentTrackArtist(),
+                room.getCurrentTrackArtworkUrl(),
+                room.getCurrentTrackDurationMs(),
+                timeline.status().name(),
+                timeline.anchorPositionMs(),
+                timeline.anchorServerTimeMs(),
+                timeline.playbackRate(),
+                timeline.epochSequence(),
+                serverEpochTime
+        );
+    }
+
+    public static MuzeMessage queueUpdatedFromRoom(Room room) {
+        List<QueuedTrackDto> dtos = room.getQueue().stream()
+                .map(q -> new QueuedTrackDto(
+                        q.queueId(),
+                        q.trackId(),
+                        q.streamUrl(),
+                        q.title(),
+                        q.artist(),
+                        q.artworkUrl(),
+                        q.durationMs(),
+                        q.addedByUsername()
+                ))
+                .toList();
+        return queueUpdated(room.getRoomId(), dtos);
     }
 
     public static MuzeMessage roomClosed(String message) {

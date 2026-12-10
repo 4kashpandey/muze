@@ -3,11 +3,14 @@ package com.muze.service;
 import com.muze.domain.model.*;
 import com.muze.domain.repository.RoomRepository;
 import com.muze.service.audius.AudiusService;
+import com.muze.service.lock.LocalRoomLockManager;
+import com.muze.service.lock.RoomLockManager;
 import com.muze.web.dto.ActiveRoomSummaryDto;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.security.SecureRandom;
@@ -25,6 +28,7 @@ public class RoomService {
     private final RoomRepository roomRepository;
     private final AudiusService audiusService;
     private final ClockSyncService clockSyncService;
+    private final RoomLockManager roomLockManager;
     private final Counter roomCreatedCounter;
     private final Counter commandProcessedCounter;
 
@@ -34,9 +38,21 @@ public class RoomService {
             ClockSyncService clockSyncService,
             MeterRegistry meterRegistry
     ) {
+        this(roomRepository, audiusService, clockSyncService, new LocalRoomLockManager(), meterRegistry);
+    }
+
+    @Autowired
+    public RoomService(
+            RoomRepository roomRepository,
+            AudiusService audiusService,
+            ClockSyncService clockSyncService,
+            RoomLockManager roomLockManager,
+            MeterRegistry meterRegistry
+    ) {
         this.roomRepository = roomRepository;
         this.audiusService = audiusService;
         this.clockSyncService = clockSyncService;
+        this.roomLockManager = roomLockManager;
 
         this.roomCreatedCounter = Counter.builder("muze.rooms.created")
                 .description("Total rooms created")
@@ -128,11 +144,14 @@ public class RoomService {
     }
 
     public Participant joinRoom(String roomId, String userId, String username, boolean isGuest) {
-        Room room = getRoomOrThrow(roomId);
-        Participant participant = room.addParticipant(userId, username, isGuest);
-        log.info("User [{}] '{}' (guest={}) joined room [{}] with role [{}]",
-                userId, username, isGuest, roomId, participant.role());
-        return participant;
+        return roomLockManager.withRoomLock(roomId, () -> {
+            Room room = getRoomOrThrow(roomId);
+            Participant participant = room.addParticipant(userId, username, isGuest);
+            roomRepository.save(room);
+            log.info("User [{}] '{}' (guest={}) joined room [{}] with role [{}]",
+                    userId, username, isGuest, roomId, participant.role());
+            return participant;
+        });
     }
 
     public Participant joinRoom(String roomId, String userId, String username) {
@@ -140,80 +159,98 @@ public class RoomService {
         return joinRoom(roomId, userId, username, guest);
     }
 
-    public synchronized Optional<Participant> leaveRoom(String roomId, String userId) {
-        Optional<Room> roomOpt = roomRepository.findById(roomId);
-        if (roomOpt.isEmpty()) {
-            return Optional.empty();
-        }
+    public Optional<Participant> leaveRoom(String roomId, String userId) {
+        return roomLockManager.withRoomLock(roomId, () -> {
+            Optional<Room> roomOpt = roomRepository.findById(roomId);
+            if (roomOpt.isEmpty()) {
+                return Optional.empty();
+            }
 
-        Room room = roomOpt.get();
-        Optional<Participant> newHost = room.removeParticipant(userId);
-        log.info("User [{}] left room [{}]", userId, roomId);
+            Room room = roomOpt.get();
+            Optional<Participant> newHost = room.removeParticipant(userId);
+            log.info("User [{}] left room [{}]", userId, roomId);
 
-        // A room must have at least one authorized verified member to continue existing.
-        boolean hasAuthorizedPerson = room.getParticipants().stream().anyMatch(p -> !p.isGuest());
+            // A room must have at least one authorized verified member to continue existing.
+            boolean hasAuthorizedPerson = room.getParticipants().stream().anyMatch(p -> !p.isGuest());
 
-        if (room.isEmpty() || !hasAuthorizedPerson) {
-            roomRepository.deleteById(roomId);
-            log.info("Room [{}] ended: either empty or contains no authorized verified members remaining. Pruned.", roomId);
-            return Optional.empty();
-        } else if (newHost.isPresent()) {
-            log.info("Leader election in room [{}]: verified member [{}] '{}' is promoted to new HOST.",
-                    roomId, newHost.get().userId(), newHost.get().username());
-        }
-        return newHost;
+            if (room.isEmpty() || !hasAuthorizedPerson) {
+                roomRepository.deleteById(roomId);
+                log.info("Room [{}] ended: either empty or contains no authorized verified members remaining. Pruned.", roomId);
+                return Optional.empty();
+            } else {
+                roomRepository.save(room);
+                if (newHost.isPresent()) {
+                    log.info("Leader election in room [{}]: verified member [{}] '{}' is promoted to new HOST.",
+                            roomId, newHost.get().userId(), newHost.get().username());
+                }
+            }
+            return newHost;
+        });
     }
 
     // --- Playback Control Directives ---
 
     public AnchorTimeline executePlay(String roomId, String userId) {
-        Room room = getRoomOrThrow(roomId);
-        validateAuthority(room, userId, "PLAY");
-        if (room.getCurrentTrackUrl() == null) {
-            log.warn("Room [{}] executePlay skipped: no track loaded", roomId);
-            return room.getTimeline();
-        }
-        long now = clockSyncService.getCurrentServerEpochMs();
-        AnchorTimeline updated = room.play(now);
-        commandProcessedCounter.increment();
-        log.info("Room [{}] PLAY at server time {} (epoch: {})", roomId, now, updated.epochSequence());
-        return updated;
+        return roomLockManager.withRoomLock(roomId, () -> {
+            Room room = getRoomOrThrow(roomId);
+            validateAuthority(room, userId, "PLAY");
+            if (room.getCurrentTrackUrl() == null) {
+                log.warn("Room [{}] executePlay skipped: no track loaded", roomId);
+                return room.getTimeline();
+            }
+            long now = clockSyncService.getCurrentServerEpochMs();
+            AnchorTimeline updated = room.play(now);
+            roomRepository.save(room);
+            commandProcessedCounter.increment();
+            log.info("Room [{}] PLAY at server time {} (epoch: {})", roomId, now, updated.epochSequence());
+            return updated;
+        });
     }
 
     public AnchorTimeline executePause(String roomId, String userId) {
-        Room room = getRoomOrThrow(roomId);
-        validateAuthority(room, userId, "PAUSE");
-        long now = clockSyncService.getCurrentServerEpochMs();
-        AnchorTimeline updated = room.pause(now);
-        commandProcessedCounter.increment();
-        log.info("Room [{}] PAUSE at server time {} (pos: {} ms, epoch: {})", roomId, now, updated.anchorPositionMs(), updated.epochSequence());
-        return updated;
+        return roomLockManager.withRoomLock(roomId, () -> {
+            Room room = getRoomOrThrow(roomId);
+            validateAuthority(room, userId, "PAUSE");
+            long now = clockSyncService.getCurrentServerEpochMs();
+            AnchorTimeline updated = room.pause(now);
+            roomRepository.save(room);
+            commandProcessedCounter.increment();
+            log.info("Room [{}] PAUSE at server time {} (pos: {} ms, epoch: {})", roomId, now, updated.anchorPositionMs(), updated.epochSequence());
+            return updated;
+        });
     }
 
     public AnchorTimeline executeSeek(String roomId, String userId, long seekTargetMs) {
-        Room room = getRoomOrThrow(roomId);
-        validateAuthority(room, userId, "SEEK");
-        long now = clockSyncService.getCurrentServerEpochMs();
-        AnchorTimeline updated = room.seek(seekTargetMs, now);
-        commandProcessedCounter.increment();
-        log.info("Room [{}] SEEK to {} ms at server time {} (epoch: {})", roomId, seekTargetMs, now, updated.epochSequence());
-        return updated;
+        return roomLockManager.withRoomLock(roomId, () -> {
+            Room room = getRoomOrThrow(roomId);
+            validateAuthority(room, userId, "SEEK");
+            long now = clockSyncService.getCurrentServerEpochMs();
+            AnchorTimeline updated = room.seek(seekTargetMs, now);
+            roomRepository.save(room);
+            commandProcessedCounter.increment();
+            log.info("Room [{}] SEEK to {} ms at server time {} (epoch: {})", roomId, seekTargetMs, now, updated.epochSequence());
+            return updated;
+        });
     }
+
     public boolean verifyRoomAccess(String roomId, String passcode) {
         Room room = getRoomOrThrow(roomId);
         return room.verifyPasscode(passcode);
     }
 
     public AnchorTimeline executeSelectTrack(String roomId, String userId, TrackMetadata track, boolean autoplay) {
-        Room room = getRoomOrThrow(roomId);
-        validateAuthority(room, userId, "SELECT_TRACK");
-        long now = clockSyncService.getCurrentServerEpochMs();
-        long startAnchorMs = autoplay ? (now + TRACK_PREROLL_MS) : now;
-        AnchorTimeline updated = room.selectTrack(track, startAnchorMs, autoplay);
-        commandProcessedCounter.increment();
-        log.info("Room [{}] selected track [{}] '{}' (autoplay: {}, prerollMs: {}, epoch: {})",
-                roomId, track.id(), track.title(), autoplay, autoplay ? TRACK_PREROLL_MS : 0L, updated.epochSequence());
-        return updated;
+        return roomLockManager.withRoomLock(roomId, () -> {
+            Room room = getRoomOrThrow(roomId);
+            validateAuthority(room, userId, "SELECT_TRACK");
+            long now = clockSyncService.getCurrentServerEpochMs();
+            long startAnchorMs = autoplay ? (now + TRACK_PREROLL_MS) : now;
+            AnchorTimeline updated = room.selectTrack(track, startAnchorMs, autoplay);
+            roomRepository.save(room);
+            commandProcessedCounter.increment();
+            log.info("Room [{}] selected track [{}] '{}' (autoplay: {}, prerollMs: {}, epoch: {})",
+                    roomId, track.id(), track.title(), autoplay, autoplay ? TRACK_PREROLL_MS : 0L, updated.epochSequence());
+            return updated;
+        });
     }
 
     public AnchorTimeline executeSelectTrack(String roomId, String userId, String trackId, boolean autoplay) {
@@ -223,38 +260,99 @@ public class RoomService {
 
     // --- Song Queue Operations ---
 
+    public record EnqueuePlaylistResult(
+            List<QueuedTrack> addedTracks,
+            int skippedCount,
+            boolean startedPlayback,
+            AnchorTimeline timeline
+    ) {}
+
+    public EnqueuePlaylistResult enqueuePlaylist(
+            String roomId,
+            String userId,
+            String username,
+            List<TrackMetadata> tracks,
+            boolean autoplayFirst
+    ) {
+        if (tracks == null || tracks.isEmpty()) {
+            throw new IllegalArgumentException("Playlist is empty");
+        }
+        return roomLockManager.withRoomLock(roomId, () -> {
+            Room room = getRoomOrThrow(roomId);
+            if (room.getParticipant(userId).isEmpty()) {
+                throw new SecurityException("You must join the room before queuing a playlist.");
+            }
+            if (autoplayFirst) {
+                validateAuthority(room, userId, "STREAM_PLAYLIST");
+            }
+
+            List<TrackMetadata> toQueue = tracks;
+            boolean started = false;
+            AnchorTimeline timeline = room.getTimeline();
+
+            if (autoplayFirst) {
+                TrackMetadata first = tracks.get(0);
+                long now = clockSyncService.getCurrentServerEpochMs();
+                timeline = room.selectTrack(first, now + TRACK_PREROLL_MS, true);
+                started = true;
+                toQueue = tracks.subList(1, tracks.size());
+            }
+
+            List<QueuedTrack> added = Collections.emptyList();
+            if (!toQueue.isEmpty()) {
+                added = room.enqueueTracks(toQueue, username);
+            }
+
+            roomRepository.save(room);
+            commandProcessedCounter.increment();
+            int skipped = Math.max(0, toQueue.size() - added.size());
+            log.info("Room [{}] user [{}] batch-queued {} tracks (startedPlayback={}, skipped={})",
+                    roomId, username, added.size(), started, skipped);
+            return new EnqueuePlaylistResult(added, skipped, started, timeline);
+        });
+    }
+
     public QueuedTrack enqueueTrack(String roomId, String userId, TrackMetadata track, String username) {
-        Room room = getRoomOrThrow(roomId);
-        QueuedTrack item = room.enqueueTrack(track, username);
-        commandProcessedCounter.increment();
-        log.info("Room [{}] user [{}] queued track [{}] '{}' (queue size: {})",
-                roomId, username, track.id(), track.title(), room.getQueueSize());
-        return item;
+        return roomLockManager.withRoomLock(roomId, () -> {
+            Room room = getRoomOrThrow(roomId);
+            QueuedTrack item = room.enqueueTrack(track, username);
+            roomRepository.save(room);
+            commandProcessedCounter.increment();
+            log.info("Room [{}] user [{}] queued track [{}] '{}' (queue size: {})",
+                    roomId, username, track.id(), track.title(), room.getQueueSize());
+            return item;
+        });
     }
 
     public Optional<QueuedTrack> skipTrack(String roomId, String userId) {
-        Room room = getRoomOrThrow(roomId);
-        validateAuthority(room, userId, "SKIP");
-        long now = clockSyncService.getCurrentServerEpochMs() + TRACK_PREROLL_MS;
-        Optional<QueuedTrack> next = room.dequeueNextTrack(now);
-        commandProcessedCounter.increment();
-        if (next.isPresent()) {
-            log.info("Room [{}] skipped to next queued track [{}] '{}'", roomId, next.get().trackId(), next.get().title());
-        } else {
-            log.info("Room [{}] skip invoked but queue is empty", roomId);
-        }
-        return next;
+        return roomLockManager.withRoomLock(roomId, () -> {
+            Room room = getRoomOrThrow(roomId);
+            validateAuthority(room, userId, "SKIP");
+            long now = clockSyncService.getCurrentServerEpochMs() + TRACK_PREROLL_MS;
+            Optional<QueuedTrack> next = room.dequeueNextTrack(now);
+            roomRepository.save(room);
+            commandProcessedCounter.increment();
+            if (next.isPresent()) {
+                log.info("Room [{}] skipped to next queued track [{}] '{}'", roomId, next.get().trackId(), next.get().title());
+            } else {
+                log.info("Room [{}] skip invoked but queue is empty", roomId);
+            }
+            return next;
+        });
     }
 
     public boolean removeQueuedTrack(String roomId, String userId, String queueId) {
-        Room room = getRoomOrThrow(roomId);
-        validateAuthority(room, userId, "REMOVE_QUEUED_TRACK");
-        boolean removed = room.removeQueuedTrack(queueId);
-        if (removed) {
-            commandProcessedCounter.increment();
-            log.info("Room [{}] removed queued item [{}] (remaining queue: {})", roomId, queueId, room.getQueueSize());
-        }
-        return removed;
+        return roomLockManager.withRoomLock(roomId, () -> {
+            Room room = getRoomOrThrow(roomId);
+            validateAuthority(room, userId, "REMOVE_QUEUED_TRACK");
+            boolean removed = room.removeQueuedTrack(queueId);
+            if (removed) {
+                roomRepository.save(room);
+                commandProcessedCounter.increment();
+                log.info("Room [{}] removed queued item [{}] (remaining queue: {})", roomId, queueId, room.getQueueSize());
+            }
+            return removed;
+        });
     }
 
     private void validateAuthority(Room room, String userId, String action) {

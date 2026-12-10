@@ -12,6 +12,8 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public class Room {
 
+    public static final int MAX_QUEUE_SIZE = 50;
+
     private final String roomId;
     private final String name;
     private final Instant createdAt;
@@ -82,6 +84,76 @@ public class Room {
         // Add creator as initial HOST
         Participant host = new Participant(creatorUserId, creatorUsername, ParticipantRole.HOST, this.createdAt, System.currentTimeMillis());
         this.participants.put(creatorUserId, host);
+    }
+
+    private Room(RoomSnapshot snapshot) {
+        this.roomId = Objects.requireNonNull(snapshot.roomId(), "roomId cannot be null");
+        this.name = (snapshot.name() != null && !snapshot.name().isBlank()) ? snapshot.name() : "Room " + this.roomId;
+        this.createdAt = Instant.ofEpochMilli(snapshot.createdAtEpochMs());
+        this.isPublic = snapshot.isPublic();
+        this.passcode = snapshot.passcode();
+        this.creatorUserId = snapshot.creatorUserId();
+        this.hostUserId = snapshot.hostUserId();
+        this.currentTrackId = snapshot.currentTrackId();
+        this.currentTrackUrl = snapshot.currentTrackUrl();
+        this.currentTrackTitle = snapshot.currentTrackTitle();
+        this.currentTrackArtist = snapshot.currentTrackArtist();
+        this.currentTrackArtworkUrl = snapshot.currentTrackArtworkUrl();
+        this.currentTrackDurationMs = snapshot.currentTrackDurationMs();
+        this.timeline.set(snapshot.timeline() != null ? snapshot.timeline() : AnchorTimeline.initial());
+
+        if (snapshot.participants() != null) {
+            for (RoomSnapshot.ParticipantSnapshot p : snapshot.participants()) {
+                Participant restored = new Participant(
+                        p.userId(),
+                        p.username(),
+                        p.role() != null ? p.role() : ParticipantRole.LISTENER,
+                        Instant.ofEpochMilli(p.joinedAtEpochMs()),
+                        p.lastHeartbeatMs(),
+                        p.isGuest()
+                );
+                this.participants.put(restored.userId(), restored);
+            }
+        }
+        if (snapshot.queue() != null) {
+            this.trackQueue.addAll(snapshot.queue());
+        }
+    }
+
+    public static Room fromSnapshot(RoomSnapshot snapshot) {
+        return new Room(snapshot);
+    }
+
+    public synchronized RoomSnapshot toSnapshot() {
+        List<RoomSnapshot.ParticipantSnapshot> participantSnapshots = participants.values().stream()
+                .map(p -> new RoomSnapshot.ParticipantSnapshot(
+                        p.userId(),
+                        p.username(),
+                        p.role(),
+                        p.joinedAt().toEpochMilli(),
+                        p.lastHeartbeatMs(),
+                        p.isGuest()
+                ))
+                .toList();
+
+        return new RoomSnapshot(
+                roomId,
+                name,
+                createdAt.toEpochMilli(),
+                isPublic,
+                passcode,
+                creatorUserId,
+                hostUserId,
+                currentTrackId,
+                currentTrackUrl,
+                currentTrackTitle,
+                currentTrackArtist,
+                currentTrackArtworkUrl,
+                currentTrackDurationMs,
+                timeline.get(),
+                participantSnapshots,
+                List.copyOf(trackQueue)
+        );
     }
 
     public String getRoomId() {
@@ -279,8 +351,42 @@ public class Room {
      * Appends a track to the tail of the room's playback queue.
      */
     public synchronized QueuedTrack enqueueTrack(TrackMetadata track, String addedByUsername) {
+        if (trackQueue.size() >= MAX_QUEUE_SIZE) {
+            throw new IllegalStateException("Room queue limit reached (" + MAX_QUEUE_SIZE + " tracks max)");
+        }
+        QueuedTrack item = buildQueuedTrack(track, addedByUsername);
+        trackQueue.add(item);
+        return item;
+    }
+
+    /**
+     * Appends up to remaining queue capacity from a batch of tracks atomically.
+     */
+    public synchronized List<QueuedTrack> enqueueTracks(List<TrackMetadata> tracks, String addedByUsername) {
+        if (tracks == null || tracks.isEmpty()) {
+            return Collections.emptyList();
+        }
+        int remaining = MAX_QUEUE_SIZE - trackQueue.size();
+        if (remaining <= 0) {
+            throw new IllegalStateException("Room queue limit reached (" + MAX_QUEUE_SIZE + " tracks max)");
+        }
+        List<QueuedTrack> added = new ArrayList<>();
+        for (TrackMetadata track : tracks) {
+            if (track == null) {
+                continue;
+            }
+            if (added.size() >= remaining) {
+                break;
+            }
+            added.add(buildQueuedTrack(track, addedByUsername));
+        }
+        trackQueue.addAll(added);
+        return Collections.unmodifiableList(added);
+    }
+
+    private static QueuedTrack buildQueuedTrack(TrackMetadata track, String addedByUsername) {
         String queueId = "q_" + UUID.randomUUID().toString().substring(0, 8);
-        QueuedTrack item = new QueuedTrack(
+        return new QueuedTrack(
                 queueId,
                 track.id(),
                 track.effectiveStreamUrl(),
@@ -290,8 +396,6 @@ public class Room {
                 track.durationMs(),
                 (addedByUsername != null && !addedByUsername.isBlank()) ? addedByUsername : "Listener"
         );
-        trackQueue.add(item);
-        return item;
     }
 
     /**

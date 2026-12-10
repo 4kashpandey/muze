@@ -10,7 +10,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/css/app.css?v=7.4">
+    <link rel="stylesheet" href="/css/app.css?v=7.5">
 </head>
 <body>
 
@@ -317,6 +317,23 @@
                 </div>
             </div>
 
+            <!-- PERSONAL PLAYLISTS SECTION (Authenticated Members Only) -->
+            <div id="my-playlists-section" class="live-section playlists-section hidden">
+                <div class="live-section-header playlists-header-row">
+                    <div class="live-section-title-wrap">
+                        <h2 class="live-section-title">My Playlists</h2>
+                        <span id="playlists-count-badge" class="count-badge">0 playlists</span>
+                    </div>
+                    <div class="playlist-create-inline">
+                        <input type="text" id="input-new-playlist-name" placeholder="New playlist name..." maxlength="80" autocomplete="off">
+                        <button id="btn-create-playlist" class="btn btn-primary btn-sm" type="button">+ Create</button>
+                    </div>
+                </div>
+                <div id="my-playlists-grid" class="playlists-grid">
+                    <div class="empty-state">Create a playlist and save songs inside any lounge.</div>
+                </div>
+            </div>
+
         </section>
 
         <!-- VIEW 3: SYNCHRONIZED PLAYER ROOM (Full Product Integration) -->
@@ -435,7 +452,12 @@
                         <h3>Up Next</h3>
                         <p class="section-sub">Shared playlist lined up for this session.</p>
                     </div>
-                    <span id="queue-count-badge" class="count-badge">0 queued</span>
+                    <div class="queue-header-actions">
+                        <button id="btn-open-queue-playlist" class="btn btn-secondary btn-sm hidden" type="button" title="Add songs from your saved playlists">
+                            + Queue Playlist
+                        </button>
+                        <span id="queue-count-badge" class="count-badge">0 queued</span>
+                    </div>
                 </div>
                 <div class="queue-container">
                     <div id="queue-empty-msg" class="empty-state">No songs lined up yet. Search the catalog below to add tracks.</div>
@@ -543,10 +565,59 @@
         </div>
     </div>
 
+    <!-- MODAL 3: PLAYLIST DETAIL (View / Remove Saved Tracks) -->
+    <div id="modal-playlist-detail" class="modal-overlay hidden">
+        <div class="modal-card">
+            <div class="modal-header">
+                <h3 id="modal-playlist-detail-title">Playlist</h3>
+                <button id="btn-close-playlist-detail" class="btn-icon" type="button">✕</button>
+            </div>
+            <div class="modal-body">
+                <ul id="modal-playlist-tracks-list" class="queue-list playlist-modal-list"></ul>
+                <div id="modal-playlist-empty" class="empty-state hidden">No tracks saved yet. Search the catalog inside any lounge and click "Save".</div>
+            </div>
+            <div class="modal-footer">
+                <button id="btn-close-playlist-detail-footer" class="btn btn-secondary" type="button">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL 4: SAVE TRACK TO PLAYLIST -->
+    <div id="modal-save-to-playlist" class="modal-overlay hidden">
+        <div class="modal-card modal-sm">
+            <div class="modal-header">
+                <h3>Save to Playlist</h3>
+                <button id="btn-close-save-playlist" class="btn-icon" type="button">✕</button>
+            </div>
+            <div class="modal-body">
+                <p id="save-track-label" class="modal-desc"></p>
+                <div class="playlist-quick-create">
+                    <input type="text" id="input-quick-playlist-name" placeholder="Create & save to new playlist..." maxlength="80" autocomplete="off">
+                    <button id="btn-quick-create-save" class="btn btn-primary btn-sm" type="button">Save</button>
+                </div>
+                <div id="save-playlist-choices" class="playlist-choice-list"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL 5: QUEUE / STREAM PLAYLIST INTO ROOM -->
+    <div id="modal-queue-playlist" class="modal-overlay hidden">
+        <div class="modal-card">
+            <div class="modal-header">
+                <h3>Queue Saved Playlist</h3>
+                <button id="btn-close-queue-playlist" class="btn-icon" type="button">✕</button>
+            </div>
+            <div class="modal-body">
+                <p class="modal-desc">Add an entire saved playlist into the room queue in one batch.</p>
+                <div id="queue-playlist-choices" class="playlist-choice-list"></div>
+            </div>
+        </div>
+    </div>
+
     <!-- Scripts with Cache Busting -->
-    <script src="/js/clock-sync.js?v=7.4"></script>
-    <script src="/js/audio-drift-engine.js?v=7.4"></script>
-    <script src="/js/ws-client.js?v=7.4"></script>
-    <script src="/js/app.js?v=7.4"></script>
+    <script src="/js/clock-sync.js?v=7.5"></script>
+    <script src="/js/audio-drift-engine.js?v=7.5"></script>
+    <script src="/js/ws-client.js?v=7.5"></script>
+    <script src="/js/app.js?v=7.5"></script>
 </body>
 </html>

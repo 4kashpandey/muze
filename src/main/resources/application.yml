@@ -26,12 +26,23 @@ spring:
     password: ${SPRING_DATASOURCE_PASSWORD:}
   jpa:
     hibernate:
-      ddl-auto: update
+      ddl-auto: validate
     open-in-view: false
     show-sql: false
     properties:
       hibernate:
         format_sql: true
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      ssl:
+        enabled: ${REDIS_SSL:false}
+      timeout: 2s
   h2:
     console:
       enabled: true
@@ -39,8 +50,11 @@ spring:
       settings:
         web-allow-others: true
 
-# Synchronization Engine Tuning Parameters
+# Synchronization Engine & Distributed Scaling Parameters
 muze:
+  redis:
+    enabled: ${MUZE_REDIS_ENABLED:false}
+    room-ttl-hours: 24
   security:
     jwt:
       secret: ${JWT_SECRET:muze-dev-only-secret-do-not-use-in-prod-32bytes!}
@@ -51,6 +65,9 @@ muze:
     # > 400ms = Hard seek snap
 
 management:
+  health:
+    redis:
+      enabled: ${MUZE_REDIS_ENABLED:false}
   endpoints:
     web:
       exposure:
@@ -83,7 +100,7 @@ spring:
   jpa:
     database-platform: org.hibernate.dialect.PostgreSQLDialect
     hibernate:
-      ddl-auto: update
+      ddl-auto: validate
   h2:
     console:
       enabled: false # Strictly disabled in production

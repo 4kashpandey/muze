@@ -10,8 +10,11 @@ import com.muze.service.ClockSyncService;
 import com.muze.service.RoomService;
 import com.muze.websocket.dto.MuzeMessage;
 import com.muze.websocket.dto.MessageType;
+import com.muze.websocket.pubsub.LocalRoomEventPublisher;
+import com.muze.websocket.pubsub.RoomEventPublisher;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
@@ -30,6 +33,7 @@ public class MuzeWebSocketHandler extends TextWebSocketHandler {
     private final RoomService roomService;
     private final ClockSyncService clockSyncService;
     private final SessionRegistry sessionRegistry;
+    private final RoomEventPublisher roomEventPublisher;
 
     public MuzeWebSocketHandler(
             ObjectMapper objectMapper,
@@ -37,10 +41,22 @@ public class MuzeWebSocketHandler extends TextWebSocketHandler {
             ClockSyncService clockSyncService,
             SessionRegistry sessionRegistry
     ) {
+        this(objectMapper, roomService, clockSyncService, sessionRegistry, new LocalRoomEventPublisher(sessionRegistry));
+    }
+
+    @Autowired
+    public MuzeWebSocketHandler(
+            ObjectMapper objectMapper,
+            RoomService roomService,
+            ClockSyncService clockSyncService,
+            SessionRegistry sessionRegistry,
+            RoomEventPublisher roomEventPublisher
+    ) {
         this.objectMapper = objectMapper;
         this.roomService = roomService;
         this.clockSyncService = clockSyncService;
         this.sessionRegistry = sessionRegistry;
+        this.roomEventPublisher = roomEventPublisher;
     }
 
     @Override
@@ -147,11 +163,11 @@ public class MuzeWebSocketHandler extends TextWebSocketHandler {
                 // Room has no authorized verified members remaining (or is empty).
                 // Broadcast ROOM_CLOSED to all clients (including guests) and gracefully close sessions.
                 log.info("Room [{}] ended with no authorized members remaining. Broadcasting ROOM_CLOSED.", roomId);
-                sessionRegistry.broadcastToRoom(
+                roomEventPublisher.publishRoomClosed(
                         roomId,
-                        MuzeMessage.roomClosed("The host has left the room and no authorized members remain. Session ended.")
+                        MuzeMessage.roomClosed("The host has left the room and no authorized members remain. Session ended."),
+                        "Room closed: no authorized members remain"
                 );
-                sessionRegistry.closeRoomSessions(roomId, "Room closed: no authorized members remain");
             }
         }
     }
@@ -209,25 +225,8 @@ public class MuzeWebSocketHandler extends TextWebSocketHandler {
     }
 
     private void broadcastSyncState(String roomId, Room room) {
-        AnchorTimeline timeline = room.getTimeline();
         long now = clockSyncService.getCurrentServerEpochMs();
-
-        MuzeMessage sync = MuzeMessage.syncState(
-                roomId,
-                room.getCurrentTrackId(),
-                room.getCurrentTrackUrl(),
-                room.getCurrentTrackTitle(),
-                room.getCurrentTrackArtist(),
-                room.getCurrentTrackArtworkUrl(),
-                room.getCurrentTrackDurationMs(),
-                timeline.status().name(),
-                timeline.anchorPositionMs(),
-                timeline.anchorServerTimeMs(),
-                timeline.playbackRate(),
-                timeline.epochSequence(),
-                now
-        );
-        sessionRegistry.broadcastToRoom(roomId, sync);
+        roomEventPublisher.publishToRoom(roomId, MuzeMessage.syncStateFromRoom(room, now));
     }
 
     private void broadcastRoster(String roomId, Room room) {
@@ -235,7 +234,7 @@ public class MuzeWebSocketHandler extends TextWebSocketHandler {
                 .map(p -> new MuzeMessage.ParticipantDto(p.userId(), p.username(), p.role().name()))
                 .toList();
 
-        sessionRegistry.broadcastToRoom(roomId, MuzeMessage.participants(roomId, dtos));
+        roomEventPublisher.publishToRoom(roomId, MuzeMessage.participants(roomId, dtos));
     }
 
     private void handleEnqueueTrack(String roomId, String userId, String username, MuzeMessage msg) {
@@ -277,18 +276,6 @@ public class MuzeWebSocketHandler extends TextWebSocketHandler {
     }
 
     private void broadcastQueue(String roomId, Room room) {
-        List<MuzeMessage.QueuedTrackDto> dtos = room.getQueue().stream()
-                .map(q -> new MuzeMessage.QueuedTrackDto(
-                        q.queueId(),
-                        q.trackId(),
-                        q.streamUrl(),
-                        q.title(),
-                        q.artist(),
-                        q.artworkUrl(),
-                        q.durationMs(),
-                        q.addedByUsername()
-                ))
-                .toList();
-        sessionRegistry.broadcastToRoom(roomId, MuzeMessage.queueUpdated(roomId, dtos));
+        roomEventPublisher.publishToRoom(roomId, MuzeMessage.queueUpdatedFromRoom(room));
     }
 }
