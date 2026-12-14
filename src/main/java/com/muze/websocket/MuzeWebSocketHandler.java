@@ -8,6 +8,7 @@ import com.muze.domain.model.Room;
 import com.muze.domain.model.TrackMetadata;
 import com.muze.service.ClockSyncService;
 import com.muze.service.RoomService;
+import com.muze.service.StreamUrlValidator;
 import com.muze.websocket.dto.MuzeMessage;
 import com.muze.websocket.dto.MessageType;
 import org.slf4j.Logger;
@@ -184,22 +185,7 @@ public class MuzeWebSocketHandler extends TextWebSocketHandler {
 
     private void handleSelectTrack(String roomId, String userId, MuzeMessage msg) {
         if (msg.trackId() != null && !msg.trackId().isBlank()) {
-            TrackMetadata track;
-            if (msg.trackUrl() != null && !msg.trackUrl().isBlank()) {
-                long duration = (msg.durationMs() != null && msg.durationMs() > 0) ? msg.durationMs() : 180000L;
-                track = new TrackMetadata(
-                        msg.trackId(),
-                        msg.trackTitle() != null ? msg.trackTitle() : "Stream Track",
-                        msg.trackArtist() != null ? msg.trackArtist() : "Artist",
-                        duration,
-                        null,
-                        "Music",
-                        msg.trackArtworkUrl(),
-                        msg.trackUrl()
-                );
-            } else {
-                track = roomService.resolveTrack(msg.trackId());
-            }
+            TrackMetadata track = resolveValidatedTrack(msg);
             if (track != null) {
                 roomService.executeSelectTrack(roomId, userId, track, true);
                 Room room = roomService.getRoomOrThrow(roomId);
@@ -239,26 +225,37 @@ public class MuzeWebSocketHandler extends TextWebSocketHandler {
     }
 
     private void handleEnqueueTrack(String roomId, String userId, String username, MuzeMessage msg) {
-        TrackMetadata track;
-        if (msg.trackUrl() != null && !msg.trackUrl().isBlank()) {
-            track = new TrackMetadata(
-                    msg.trackId() != null ? msg.trackId() : "custom_" + System.currentTimeMillis(),
-                    msg.trackTitle() != null ? msg.trackTitle() : "Streaming Track",
-                    msg.trackArtist() != null ? msg.trackArtist() : "Audius Artist",
-                    msg.durationMs() != null ? msg.durationMs() : 180000L,
-                    null,
-                    "Music",
-                    msg.trackArtworkUrl(),
-                    msg.trackUrl()
-            );
-        } else {
-            track = roomService.resolveTrack(msg.trackId());
-        }
+        TrackMetadata track = resolveValidatedTrack(msg);
         if (track != null) {
             roomService.enqueueTrack(roomId, userId, track, username);
             Room room = roomService.getRoomOrThrow(roomId);
             broadcastQueue(roomId, room);
         }
+    }
+
+    private TrackMetadata resolveValidatedTrack(MuzeMessage msg) {
+        if (msg.trackId() != null && !msg.trackId().isBlank()) {
+            TrackMetadata catalogTrack = roomService.resolveTrack(msg.trackId().trim());
+            if (catalogTrack != null) {
+                return catalogTrack;
+            }
+        }
+        if (msg.trackUrl() != null && !msg.trackUrl().isBlank()) {
+            String safeUrl = StreamUrlValidator.requireAllowedStreamUrl(msg.trackUrl());
+            String safeArtwork = StreamUrlValidator.sanitizeArtworkUrl(msg.trackArtworkUrl());
+            long duration = (msg.durationMs() != null && msg.durationMs() > 0) ? msg.durationMs() : 180000L;
+            return new TrackMetadata(
+                    msg.trackId() != null && !msg.trackId().isBlank() ? msg.trackId().trim() : "trk_" + System.currentTimeMillis(),
+                    msg.trackTitle() != null ? msg.trackTitle() : "Streaming Track",
+                    msg.trackArtist() != null ? msg.trackArtist() : "Audius Artist",
+                    duration,
+                    null,
+                    "Music",
+                    safeArtwork,
+                    safeUrl
+            );
+        }
+        return null;
     }
 
     private void handleSkipTrack(String roomId, String userId) {
