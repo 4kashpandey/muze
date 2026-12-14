@@ -190,4 +190,35 @@ class RoomServiceTest {
         assertEquals("listener_1", updated.getHostUserId());
         assertFalse(updated.getParticipants().stream().anyMatch(p -> "host_1".equals(p.userId())));
     }
+
+    @Test
+    @DisplayName("leaveRoom passes observed version to repository delete and retries stale deletes")
+    void testLeaveRoomChecksObservedVersionBeforeDeleting() {
+        Room room = roomService.createRoom("Versioned Delete", "host_1", "Host", null, true, null);
+        room.setVersion(7L);
+
+        InMemoryRoomRepository guardedRepo = new InMemoryRoomRepository() {
+            private final AtomicInteger deleteAttempts = new AtomicInteger(0);
+
+            @Override
+            public void deleteById(String roomId, long expectedVersion) {
+                if (deleteAttempts.incrementAndGet() == 1) {
+                    throw new ConcurrentRoomModificationException("Stale delete version " + expectedVersion);
+                }
+                super.deleteById(roomId, expectedVersion);
+            }
+        };
+        guardedRepo.save(room);
+
+        RoomService guardedService = new RoomService(
+                guardedRepo,
+                mock(AudiusService.class),
+                new ClockSyncService(new SimpleMeterRegistry()),
+                new SimpleMeterRegistry()
+        );
+
+        Optional<Participant> promoted = guardedService.leaveRoomWithRetry(room.getRoomId(), "host_1");
+        assertTrue(promoted.isEmpty());
+        assertTrue(guardedRepo.findById(room.getRoomId()).isEmpty());
+    }
 }

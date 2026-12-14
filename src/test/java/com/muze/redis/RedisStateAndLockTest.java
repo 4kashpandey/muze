@@ -101,10 +101,16 @@ class RedisStateAndLockTest {
             long nextVer = Long.parseLong(inv.getArgument(4).toString());
             String roomId = inv.getArgument(6).toString();
 
-            String curVerStr = kvStore.get(verKey);
-            long curVer = curVerStr != null ? Long.parseLong(curVerStr) : 0L;
-            if (kvStore.containsKey(roomKey) && curVer != expectedVer) {
-                return -1L;
+            boolean exists = kvStore.containsKey(roomKey);
+            if (expectedVer == 0L) {
+                if (exists) {
+                    return -1L;
+                }
+            } else {
+                String curVerStr = kvStore.get(verKey);
+                if (!exists || curVerStr == null || Long.parseLong(curVerStr) != expectedVer) {
+                    return -1L;
+                }
             }
             kvStore.put(roomKey, json);
             kvStore.put(verKey, String.valueOf(nextVer));
@@ -112,6 +118,33 @@ class RedisStateAndLockTest {
                 activeSet.add(roomId);
             }
             return nextVer;
+        });
+
+        when(redisTemplate.execute(any(RedisScript.class), anyList(), any(), any())).thenAnswer(inv -> {
+            List<String> keys = inv.getArgument(1);
+            String roomKey = keys.get(0);
+            String verKey = keys.get(1);
+            String activeKey = keys.get(2);
+            long expectedVer = Long.parseLong(inv.getArgument(2).toString());
+            String roomId = inv.getArgument(3).toString();
+
+            if (!kvStore.containsKey(roomKey)) {
+                kvStore.remove(verKey);
+                if ("muze:rooms:active".equals(activeKey)) {
+                    activeSet.remove(roomId);
+                }
+                return 0L;
+            }
+            String curVerStr = kvStore.get(verKey);
+            if (curVerStr == null || Long.parseLong(curVerStr) != expectedVer) {
+                return -1L;
+            }
+            kvStore.remove(roomKey);
+            kvStore.remove(verKey);
+            if ("muze:rooms:active".equals(activeKey)) {
+                activeSet.remove(roomId);
+            }
+            return 1L;
         });
 
         when(redisTemplate.execute(any(RedisScript.class), anyList(), any())).thenAnswer(inv -> {
@@ -145,9 +178,27 @@ class RedisStateAndLockTest {
         assertThrows(ConcurrentRoomModificationException.class, () -> repo.save(staleCopy));
         assertEquals(0L, staleCopy.getVersion());
 
+        // Stale delete with wrong version must fail without deleting room or active-set membership
+        assertThrows(ConcurrentRoomModificationException.class, () -> repo.deleteById("ABC123", 0L));
+        assertTrue(kvStore.containsKey("muze:room:ABC123"));
+        assertTrue(activeSet.contains("ABC123"));
+
+        // Matching version delete removes room, version key, and active-set entry atomically
+        repo.deleteById("ABC123", 1L);
+        assertFalse(kvStore.containsKey("muze:room:ABC123"));
+        assertFalse(kvStore.containsKey("muze:room:ver:ABC123"));
+        assertFalse(activeSet.contains("ABC123"));
+
+        // Delayed update after room deletion (expectedVersion > 0 on absent key) must NOT recreate the room
+        Room deletedUpdate = Room.fromSnapshot(room.toSnapshot());
+        deletedUpdate.setVersion(1L);
+        assertThrows(ConcurrentRoomModificationException.class, () -> repo.save(deletedUpdate));
+        assertFalse(kvStore.containsKey("muze:room:ABC123"));
+        assertFalse(activeSet.contains("ABC123"));
+
         activeSet.add("EXPIRED1");
         Collection<Room> rooms = repo.findAll();
-        assertEquals(1, rooms.size());
+        assertEquals(0, rooms.size());
         assertFalse(activeSet.contains("EXPIRED1"));
     }
 
@@ -182,6 +233,22 @@ class RedisStateAndLockTest {
         assertFalse(StreamUrlValidator.isAllowedStreamUrl("http://api.audius.co/v1/tracks/123/stream"));
         assertFalse(StreamUrlValidator.isAllowedStreamUrl("https://evil.example.com/phish.mp3"));
         assertFalse(StreamUrlValidator.isAllowedStreamUrl("javascript:alert(1)"));
+        assertFalse(StreamUrlValidator.isAllowedStreamUrl("/api/v1/tracks/%2e%2e/%2e%2e/%2e%2e/actuator/health"));
+        assertFalse(StreamUrlValidator.isAllowedStreamUrl("/api/v1/tracks/%2E%2E/actuator/health"));
+        assertFalse(StreamUrlValidator.isAllowedStreamUrl("/api/v1/tracks/1%2f..%2factuator/health"));
+        assertFalse(StreamUrlValidator.isAllowedStreamUrl("/api/v1/tracks/..\\actuator/health"));
+        assertFalse(StreamUrlValidator.isAllowedStreamUrl("/api/v1/tracks/1%5c..%5cactuator/health"));
+        assertFalse(StreamUrlValidator.isAllowedStreamUrl("/api/v1/tracks/1\t/stream"));
+
+        assertEquals("/images/cover.png", StreamUrlValidator.sanitizeArtworkUrl("/images/cover.png"));
+        assertEquals("https://creatornode.audius.co/art.jpg",
+                StreamUrlValidator.sanitizeArtworkUrl("https://creatornode.audius.co/art.jpg"));
+        assertNull(StreamUrlValidator.sanitizeArtworkUrl("//evil.example/x"));
+        assertNull(StreamUrlValidator.sanitizeArtworkUrl("/\\evil.example/x"));
+        assertNull(StreamUrlValidator.sanitizeArtworkUrl("/\tevil.example/x"));
+        assertNull(StreamUrlValidator.sanitizeArtworkUrl("/\t/evil.example/x"));
+        assertNull(StreamUrlValidator.sanitizeArtworkUrl("http://evil.example/x.jpg"));
+        assertNull(StreamUrlValidator.sanitizeArtworkUrl("/../secret.png"));
     }
 
     @Test

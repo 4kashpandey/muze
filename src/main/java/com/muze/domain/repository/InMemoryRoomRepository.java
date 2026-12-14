@@ -43,6 +43,18 @@ public class InMemoryRoomRepository implements RoomRepository {
     }
 
     @Override
+    public void deleteById(String roomId, long expectedVersion) {
+        storage.computeIfPresent(roomId, (id, existing) -> {
+            if (existing.getVersion() != expectedVersion) {
+                throw new ConcurrentRoomModificationException(
+                        "Concurrent modification detected while deleting room [" + roomId + "] at version " + expectedVersion
+                );
+            }
+            return null;
+        });
+    }
+
+    @Override
     public boolean existsById(String roomId) {
         return storage.containsKey(roomId);
     }

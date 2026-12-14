@@ -32,15 +32,48 @@ public class RedisRoomRepository implements RoomRepository {
     // KEYS[1]=roomKey, KEYS[2]=verKey, KEYS[3]=activeSet
     // ARGV[1]=jsonSnapshot, ARGV[2]=expectedVersion, ARGV[3]=nextVersion, ARGV[4]=ttlSeconds, ARGV[5]=roomId
     private static final DefaultRedisScript<Long> SAVE_CAS_SCRIPT = new DefaultRedisScript<>(
-            "local curVer = redis.call('get', KEYS[2])\n" +
-            "local curNum = curVer and tonumber(curVer) or 0\n" +
-            "if redis.call('exists', KEYS[1]) == 1 and curNum ~= tonumber(ARGV[2]) then\n" +
-            "  return -1\n" +
+            "local exists = redis.call('exists', KEYS[1])\n" +
+            "local expected = tonumber(ARGV[2])\n" +
+            "if expected == 0 then\n" +
+            "  if exists == 1 then\n" +
+            "    return -1\n" +
+            "  end\n" +
+            "else\n" +
+            "  local curVer = redis.call('get', KEYS[2])\n" +
+            "  if exists == 0 or not curVer or tonumber(curVer) ~= expected then\n" +
+            "    return -1\n" +
+            "  end\n" +
             "end\n" +
             "redis.call('set', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[4]))\n" +
             "redis.call('set', KEYS[2], ARGV[3], 'EX', tonumber(ARGV[4]))\n" +
             "redis.call('sadd', KEYS[3], ARGV[5])\n" +
             "return tonumber(ARGV[3])",
+            Long.class
+    );
+
+    // KEYS[1]=roomKey, KEYS[2]=verKey, KEYS[3]=activeSet
+    // ARGV[1]=expectedVersion, ARGV[2]=roomId
+    private static final DefaultRedisScript<Long> DELETE_CAS_SCRIPT = new DefaultRedisScript<>(
+            "if redis.call('exists', KEYS[1]) == 0 then\n" +
+            "  redis.call('del', KEYS[2])\n" +
+            "  redis.call('srem', KEYS[3], ARGV[2])\n" +
+            "  return 0\n" +
+            "end\n" +
+            "local curVer = redis.call('get', KEYS[2])\n" +
+            "if not curVer or tonumber(curVer) ~= tonumber(ARGV[1]) then\n" +
+            "  return -1\n" +
+            "end\n" +
+            "redis.call('del', KEYS[1], KEYS[2])\n" +
+            "redis.call('srem', KEYS[3], ARGV[2])\n" +
+            "return 1",
+            Long.class
+    );
+
+    // KEYS[1]=roomKey, KEYS[2]=verKey, KEYS[3]=activeSet; ARGV[1]=roomId
+    private static final DefaultRedisScript<Long> DELETE_UNCONDITIONAL_SCRIPT = new DefaultRedisScript<>(
+            "redis.call('del', KEYS[1], KEYS[2])\n" +
+            "redis.call('srem', KEYS[3], ARGV[1])\n" +
+            "return 1",
             Long.class
     );
 
@@ -144,8 +177,29 @@ public class RedisRoomRepository implements RoomRepository {
         if (roomId == null || roomId.isBlank()) {
             return;
         }
-        redisTemplate.delete(List.of(roomKey(roomId), versionKey(roomId)));
-        redisTemplate.opsForSet().remove(ACTIVE_ROOMS_KEY, roomId);
+        redisTemplate.execute(
+                DELETE_UNCONDITIONAL_SCRIPT,
+                List.of(roomKey(roomId), versionKey(roomId), ACTIVE_ROOMS_KEY),
+                roomId
+        );
+    }
+
+    @Override
+    public void deleteById(String roomId, long expectedVersion) {
+        if (roomId == null || roomId.isBlank()) {
+            return;
+        }
+        Long result = redisTemplate.execute(
+                DELETE_CAS_SCRIPT,
+                List.of(roomKey(roomId), versionKey(roomId), ACTIVE_ROOMS_KEY),
+                String.valueOf(expectedVersion),
+                roomId
+        );
+        if (result != null && result < 0) {
+            throw new ConcurrentRoomModificationException(
+                    "Concurrent modification detected while deleting room [" + roomId + "] at version " + expectedVersion
+            );
+        }
     }
 
     @Override

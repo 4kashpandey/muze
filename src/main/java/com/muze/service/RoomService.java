@@ -191,6 +191,7 @@ public class RoomService {
             }
 
             Room room = roomOpt.get();
+            long observedVersion = room.getVersion();
             Optional<Participant> newHost = room.removeParticipant(userId);
             log.info("User [{}] left room [{}]", userId, roomId);
 
@@ -198,7 +199,7 @@ public class RoomService {
             boolean hasAuthorizedPerson = room.getParticipants().stream().anyMatch(p -> !p.isGuest());
 
             if (room.isEmpty() || !hasAuthorizedPerson) {
-                roomRepository.deleteById(roomId);
+                roomRepository.deleteById(roomId, observedVersion);
                 log.info("Room [{}] ended: either empty or contains no authorized verified members remaining. Pruned.", roomId);
                 return Optional.empty();
             } else {
