@@ -1,6 +1,7 @@
 package com.muze.service;
 
 import com.muze.domain.model.*;
+import com.muze.domain.repository.ConcurrentRoomModificationException;
 import com.muze.domain.repository.RoomRepository;
 import com.muze.service.audius.AudiusService;
 import com.muze.service.lock.LocalRoomLockManager;
@@ -165,8 +166,8 @@ public class RoomService {
         for (int attempt = 1; attempt <= maxAttempts; attempt++) {
             try {
                 return leaveRoom(roomId, userId);
-            } catch (RoomLockTimeoutException ex) {
-                log.warn("leaveRoom lock timeout attempt {}/{} for room [{}] user [{}]: {}",
+            } catch (RoomLockTimeoutException | ConcurrentRoomModificationException ex) {
+                log.warn("leaveRoom transient conflict attempt {}/{} for room [{}] user [{}]: {}",
                         attempt, maxAttempts, roomId, userId, ex.getMessage());
                 if (attempt == maxAttempts) {
                     throw ex;

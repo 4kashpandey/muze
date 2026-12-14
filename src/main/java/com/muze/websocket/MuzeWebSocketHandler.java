@@ -11,6 +11,7 @@ import com.muze.service.RoomService;
 import com.muze.service.StreamUrlValidator;
 import com.muze.websocket.dto.MuzeMessage;
 import com.muze.websocket.dto.MessageType;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -21,16 +22,30 @@ import org.springframework.web.socket.handler.TextWebSocketHandler;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 @Component
 public class MuzeWebSocketHandler extends TextWebSocketHandler {
 
     private static final Logger log = LoggerFactory.getLogger(MuzeWebSocketHandler.class);
+    private static final int MAX_PENDING_CLEANUPS = 1000;
+
+    private record PendingDisconnect(String roomId, String userId) {}
 
     private final ObjectMapper objectMapper;
     private final RoomService roomService;
     private final ClockSyncService clockSyncService;
     private final SessionRegistry sessionRegistry;
+    private final Set<PendingDisconnect> pendingDisconnects = ConcurrentHashMap.newKeySet();
+    private final ScheduledExecutorService disconnectRetryExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "muze-disconnect-reconciler");
+        t.setDaemon(true);
+        return t;
+    });
 
     public MuzeWebSocketHandler(
             ObjectMapper objectMapper,
@@ -42,6 +57,12 @@ public class MuzeWebSocketHandler extends TextWebSocketHandler {
         this.roomService = roomService;
         this.clockSyncService = clockSyncService;
         this.sessionRegistry = sessionRegistry;
+        this.disconnectRetryExecutor.scheduleWithFixedDelay(this::reconcilePendingDisconnects, 2, 2, TimeUnit.SECONDS);
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        disconnectRetryExecutor.shutdownNow();
     }
 
     @Override
@@ -52,6 +73,7 @@ public class MuzeWebSocketHandler extends TextWebSocketHandler {
         boolean isGuest = Boolean.TRUE.equals(session.getAttributes().get(MuzeHandshakeInterceptor.ATTR_IS_GUEST));
 
         try {
+            pendingDisconnects.remove(new PendingDisconnect(roomId, userId));
             roomService.joinRoom(roomId, userId, username, isGuest);
             sessionRegistry.register(session, roomId, userId, username);
 
@@ -133,10 +155,32 @@ public class MuzeWebSocketHandler extends TextWebSocketHandler {
         Optional<SessionRegistry.SessionInfo> infoOpt = sessionRegistry.unregister(session.getId());
         if (infoOpt.isPresent()) {
             SessionRegistry.SessionInfo info = infoOpt.get();
-            String roomId = info.roomId();
-            String userId = info.userId();
+            cleanupDisconnectedParticipant(info.roomId(), info.userId(), true);
+        }
+    }
 
-            Optional<Participant> newHost = roomService.leaveRoom(roomId, userId);
+    void reconcilePendingDisconnects() {
+        if (pendingDisconnects.isEmpty()) {
+            return;
+        }
+        for (PendingDisconnect pending : List.copyOf(pendingDisconnects)) {
+            if (sessionRegistry.hasLocalUserInRoom(pending.roomId(), pending.userId())) {
+                pendingDisconnects.remove(pending);
+                continue;
+            }
+            if (cleanupDisconnectedParticipant(pending.roomId(), pending.userId(), false)) {
+                pendingDisconnects.remove(pending);
+            }
+        }
+    }
+
+    int getPendingDisconnectCount() {
+        return pendingDisconnects.size();
+    }
+
+    private boolean cleanupDisconnectedParticipant(String roomId, String userId, boolean queueOnFailure) {
+        try {
+            Optional<Participant> newHost = roomService.leaveRoomWithRetry(roomId, userId);
 
             Optional<Room> remainingRoom = roomService.getRoom(roomId);
             if (remainingRoom.isPresent()) {
@@ -145,8 +189,6 @@ public class MuzeWebSocketHandler extends TextWebSocketHandler {
                     broadcastSyncState(roomId, remainingRoom.get());
                 }
             } else {
-                // Room has no authorized verified members remaining (or is empty).
-                // Broadcast ROOM_CLOSED to all clients (including guests) and gracefully close sessions.
                 log.info("Room [{}] ended with no authorized members remaining. Broadcasting ROOM_CLOSED.", roomId);
                 sessionRegistry.broadcastToRoom(
                         roomId,
@@ -154,6 +196,14 @@ public class MuzeWebSocketHandler extends TextWebSocketHandler {
                 );
                 sessionRegistry.closeRoomSessions(roomId, "Room closed: no authorized members remain");
             }
+            return true;
+        } catch (Exception e) {
+            log.warn("Disconnect cleanup failed for user [{}] in room [{}]; retaining for retry: {}",
+                    userId, roomId, e.getMessage());
+            if (queueOnFailure && pendingDisconnects.size() < MAX_PENDING_CLEANUPS) {
+                pendingDisconnects.add(new PendingDisconnect(roomId, userId));
+            }
+            return false;
         }
     }
 

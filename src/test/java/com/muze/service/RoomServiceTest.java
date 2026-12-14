@@ -7,14 +7,19 @@ import com.muze.domain.model.PlaybackStatus;
 import com.muze.domain.model.QueuedTrack;
 import com.muze.domain.model.Room;
 import com.muze.domain.model.TrackMetadata;
+import com.muze.domain.repository.ConcurrentRoomModificationException;
 import com.muze.domain.repository.InMemoryRoomRepository;
 import com.muze.service.audius.AudiusService;
+import com.muze.service.lock.RoomLockManager;
+import com.muze.service.lock.RoomLockTimeoutException;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
@@ -144,5 +149,45 @@ class RoomServiceTest {
         assertEquals(0L, timeline.anchorPositionMs());
         assertTrue(timeline.anchorServerTimeMs() >= before + RoomService.TRACK_PREROLL_MS);
         assertEquals(0L, timeline.calculateCurrentPosition(before));
+    }
+
+    @Test
+    @DisplayName("leaveRoomWithRetry retries transient lock timeouts and CAS conflicts before succeeding")
+    void testLeaveRoomWithRetryRecoversAfterTransientConflicts() {
+        AtomicInteger attempts = new AtomicInteger(0);
+        RoomLockManager flakyLockManager = new RoomLockManager() {
+            @Override
+            public <T> T withRoomLock(String roomId, Supplier<T> action) {
+                int attempt = attempts.incrementAndGet();
+                if (attempt == 1) {
+                    throw new RoomLockTimeoutException("Transient lock timeout");
+                }
+                if (attempt == 2) {
+                    throw new ConcurrentRoomModificationException("Transient CAS conflict");
+                }
+                return action.get();
+            }
+        };
+
+        RoomService flakyService = new RoomService(
+                roomRepository,
+                mock(AudiusService.class),
+                new ClockSyncService(new SimpleMeterRegistry()),
+                flakyLockManager,
+                new SimpleMeterRegistry()
+        );
+
+        Room room = roomService.createRoom("Retry Room", "host_1", "Host", null, true, null);
+        roomService.joinRoom(room.getRoomId(), "listener_1", "Listener", false);
+
+        Optional<Participant> promoted = flakyService.leaveRoomWithRetry(room.getRoomId(), "host_1");
+
+        assertEquals(3, attempts.get());
+        assertTrue(promoted.isPresent());
+        assertEquals("listener_1", promoted.get().userId());
+        assertEquals(ParticipantRole.HOST, promoted.get().role());
+        Room updated = roomRepository.findById(room.getRoomId()).orElseThrow();
+        assertEquals("listener_1", updated.getHostUserId());
+        assertFalse(updated.getParticipants().stream().anyMatch(p -> "host_1".equals(p.userId())));
     }
 }
