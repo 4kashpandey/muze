@@ -1,16 +1,18 @@
-# muze. — Real-Time Synchronized Music Platform
+# muze. — Distributed Real-Time Synchronized Audio Platform
 
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-muze--7qo0.onrender.com-brightgreen?logo=render&logoColor=white)](https://muze-7qo0.onrender.com)
 [![Muze Continuous Integration](https://github.com/4kashpandey/muze/actions/workflows/ci.yml/badge.svg)](https://github.com/4kashpandey/muze/actions/workflows/ci.yml)
 ![Java](https://img.shields.io/badge/Java-21%20(Virtual%20Threads)-ED8B00?logo=openjdk&logoColor=white)
 ![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.1.2-6DB33F?logo=springboot&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-7%20(CAS%20%2B%20Pub%2FSub)-DC382D?logo=redis&logoColor=white)
+![Flyway](https://img.shields.io/badge/Flyway-Migrations-CC0200?logo=flyway&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Multi--Stage-2496ED?logo=docker&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-> **Live App:** **[https://muze-7qo0.onrender.com](https://muze-7qo0.onrender.com)** *(Hosted on Render Free Tier + Neon PostgreSQL — first request after 15 mins of inactivity takes ~30–50s to wake up.)*
+> **Live Deployment:** **[https://muze-7qo0.onrender.com](https://muze-7qo0.onrender.com)** *(Hosted on Render Free Tier + Neon PostgreSQL — cold starts after 15 minutes of inactivity take ~30–50s.)*
 
-**muze.** is a real-time, multi-user synchronized music app built with **Java 21 (Virtual Threads)** and **Spring Boot**. Hosts can create public or private rooms, search and stream tracks via **Audius**, and keep all connected browsers/phones in sync using **Cristian's clock calibration**, an **anchor-based timeline**, and client-side drift correction.
+**muze.** is a real-time, multi-user synchronized audio playback platform built with **Java 21 (Virtual Threads)** and **Spring Boot 4**. It supports both single-node in-memory execution and multi-instance horizontal scaling backed by **Redis 7** (atomic Lua Compare-And-Swap state persistence, distributed per-room locks, ordered Pub/Sub fan-out, and TTL-based presence reconciliation) alongside **Flyway**-versioned **PostgreSQL 16** persistence. Clients maintain sub-50 ms playback alignment via **Cristian's clock calibration**, an immutable **anchor timeline**, and closed-loop drift correction.
 
 ---
 
@@ -23,39 +25,39 @@
 - [Concurrency, Backpressure & Fault Tolerance](#concurrency-backpressure--fault-tolerance)
 - [Project Structure](#project-structure)
 - [REST API & WebSocket Protocol](#rest-api--websocket-protocol)
-- [Getting Started](#getting-started)
+- [Getting Started & Multi-Node Verification](#getting-started--multi-node-verification)
 - [Testing & CI/CD](#testing--cicd)
 - [Performance & Load Testing (k6)](#performance--load-testing-k6)
-- [Known Limitations & Next Improvements](#known-limitations--next-improvements)
+- [Operational Notes & Roadmap](#operational-notes--roadmap)
 
 ---
 
 ## UI Preview
 
-### Synced Lounge Player & Live Telemetry (Desktop)
-Real-time telemetry (`RTT Latency`, `Clock Skew Θ`, `Sync Drift Δ`, `Phase Lock`, and drift correction `Nudges`), shared queue, and Audius search running in a live room:
+### Synchronized Player & Live Telemetry (Desktop)
+Real-time telemetry (`RTT Latency`, `Clock Skew Θ`, `Sync Drift Δ`, `Phase Lock`, and drift correction `Nudges`), shared FIFO queue, and catalog search inside an active room:
 
 <p align="center">
-  <img src="docs/images/player-telemetry-desktop.png" alt="Muze Desktop Lounge Player and Live Sync Telemetry" width="900">
+  <img src="docs/images/player-telemetry-desktop.png" alt="Muze Desktop Synchronized Player and Live Telemetry" width="900">
 </p>
 
-### Entry & Live Lounges (Desktop & Mobile)
+### Authentication & Room Discovery (Desktop & Mobile)
 
-| Authentication & Guest Entry (Desktop) | Live Lounges Lobby (Mobile) |
+| Authentication & Guest Entry (Desktop) | Active Rooms Directory (Mobile) |
 | :---: | :---: |
-| <img src="docs/images/auth-desktop.png" alt="Muze Sign Up and Guest Entry Screen" width="600"> | <img src="docs/images/lounges-mobile.jpeg" alt="Muze Live Lounges Mobile View" width="240"> |
+| <img src="docs/images/auth-desktop.png" alt="Muze Authentication and Guest Entry Screen" width="600"> | <img src="docs/images/lounges-mobile.jpeg" alt="Muze Active Rooms Mobile View" width="240"> |
 
 ---
 
 ## Core Engineering Highlights
 
-- **Anchor-Based Timeline & Pre-Roll Buffer:** Instead of polling playback position every 100ms, the server stores an immutable `AnchorTimeline` snapshot and broadcasts only state transitions (`PLAY`, `PAUSE`, `SEEK`, `SELECT_TRACK`) with an `epochSequence` counter. Clients calculate the current track position locally. Track autoplays and queue skips schedule a **1.5s pre-roll buffer** (`TRACK_PREROLL_MS = 1500`) while clients hold cleanly at `0:00` so stream buffering does not clip track intros.
-- **Cristian's Clock Calibration:** On connection (and every 30s), clients send 5 `CLOCK_SYNC_REQUEST` probes spaced 100ms apart, pick the lowest-RTT sample to filter network spikes, and compute the server clock offset $\theta$.
-- **Client Drift Correction:** Every 300ms, listeners compare local `<audio>.currentTime` against the expected server position (`< 50ms` no change, `50–200ms` nudged at `1.03x`/`0.97x`, `200–400ms` nudged at `1.05x`/`0.95x`, `> 400ms` hard seek with a 3s cooldown).
-- **WebSocket Backpressure Protection:** `SessionRegistry` wraps registered `WebSocketSession` instances in Spring's `ConcurrentWebSocketSessionDecorator` (**256 KB** send buffer cap, **5,000 ms** send timeout) and routes both `broadcastToRoom` and registered `sendToSession` calls through it so slow clients cannot crash the server or collide on concurrent sends.
-- **Direct Cloud Streaming via Audius:** `AudiusService` handles search, trending tracks, and metadata lookups (with a 15-minute in-memory TTL cache) while audio streams directly from Audius CDN nodes to client browsers without passing audio bytes through this server.
-- **Automatic Host Failover & Room Cleanup:** If a host leaves, `Room.removeParticipant()` promotes the earliest-joined participant flagged `!isGuest` to `HOST` (never guests) and prevents duplicate usernames from evicting active hosts. Rooms with zero `!isGuest` participants remaining are automatically removed and broadcast `ROOM_CLOSED`.
-- **Stateless JWT Auth & WebSocket Access Control:** HMAC-SHA256 JWTs (`jjwt`) and BCrypt password hashing (cost 10, tuned for responsive logins alongside button loading feedback and descriptive validation error responses), backed by local H2 file storage for dev and PostgreSQL in production (`prod` on Render + Neon). `RoomController` binds authenticated room creators to their signed JWT `userId` (and rejects blank private-room passcodes), while `MuzeHandshakeInterceptor` enforces private-room passcodes (`403 Forbidden`), room existence (`404 Not Found`), and JWT signature checks during the `/ws` upgrade (`isGuest` cannot be spoofed by clients).
+- **Anchor-Based Timeline & Pre-Roll Buffer:** Instead of continuous server polling, `Room` maintains an immutable `AnchorTimeline` snapshot (`anchorPositionMs`, `anchorServerTimeMs`, `playbackRate`, `status`, `epochSequence`). Servers broadcast state transitions only (`PLAY`, `PAUSE`, `SEEK`, `SELECT_TRACK`), while clients extrapolate exact track position locally. Track switches and queue advances inject a **1.5s pre-roll buffer** (`TRACK_PREROLL_MS = 1500`) so initial buffering does not clip track intros.
+- **Cristian's Clock Calibration:** On WebSocket connect (and every 30s), `ClockSyncManager` dispatches 5 `CLOCK_SYNC_REQUEST` probes spaced 100ms apart and selects the lowest-RTT sample to filter jitter and estimate clock offset $\theta$.
+- **Closed-Loop Drift Correction:** Every 300ms, `AudioDriftEngine` compares `<audio>.currentTime` against expected server position (`< 50ms`: no adjustment; `50–200ms`: tempo nudge `1.03x`/`0.97x`; `200–400ms`: `1.05x`/`0.95x`; `> 400ms`: hard seek with a 3s cooldown).
+- **Dual-Mode Room Persistence & Atomic Lua CAS:** Feature-flagged via `muze.redis.enabled`. Defaults to lock-free `InMemoryRoomRepository` for single-node dev; when `true`, `RedisRoomRepository` persists `RoomSnapshot` JSON (with SHA-256 salted private passcodes and nanosecond participant join ordering) using Redis **Lua Compare-And-Swap (`SAVE_CAS_SCRIPT`, `DELETE_CAS_SCRIPT`)** to reject stale writes after lease expiry and prevent deleted rooms from being recreated.
+- **Distributed Per-Room Locking & Ordered Pub/Sub:** `RedisRoomLockManager` coordinates cross-node mutations using `SET NX EX` (3s lease, 2s wait timeout, Lua token-checked unlock) and maps lock contention to HTTP `503` / CAS conflicts to HTTP `409`. State transitions publish to `muze:room:events` (`RedisRoomEventPublisher` with transient retry) and are dispatched sequentially on a dedicated single-thread executor (`RedisConfig`).
+- **Presence Reconciliation & Disconnect Fencing:** `RoomPresenceService` tracks active connections via `muze:presence:{roomId}:{userId}` (60s TTL refreshed by heartbeats and active room TTL extension), recovers missed `ROOM_CLOSED` events, and promotes surviving verified listeners if a host node crashes. `MuzeWebSocketHandler` serializes per-participant reconnect/disconnect transitions under 256 lock stripes and fences deferred cleanups with monotonic generation tokens (`PendingDisconnectKey`).
+- **Flyway Schema Governance & Security Hardening:** Database schema evolution is managed via Flyway (`V1__create_users_table.sql`) with `spring.jpa.hibernate.ddl-auto: validate` across H2 (PostgreSQL compatibility mode) and PostgreSQL 16. JWT signing enforces a 32+ byte secret in `prod`, `MuzeHandshakeInterceptor` prevents client `userId` / `isGuest` spoofing and enforces private-room passcodes (`403`), and `StreamUrlValidator` blocks HTTP downgrades, protocol-relative/backslash URLs, control characters, and encoded path traversal (`%2e`, `%2f`, `%5c`, `%25`).
 
 ---
 
@@ -63,8 +65,8 @@ Real-time telemetry (`RTT Latency`, `Clock Skew Θ`, `Sync Drift Δ`, `Phase Loc
 
 ```mermaid
 flowchart LR
-    subgraph Clients["Client Browsers (Host & Listeners)"]
-        UI["Single-Page UI\n(index.html + app.js)"]
+    subgraph Clients["Client Browsers"]
+        UI["SPA Client (index.html + app.js)\nEpoch & Queue Revision Guards"]
         CS["ClockSyncManager\n(Cristian's Algorithm)"]
         DE["AudioDriftEngine\n(Closed-Loop 300ms)"]
         WSC["MuzeWebSocketClient\n(10s Heartbeat + Reconnect)"]
@@ -73,31 +75,33 @@ flowchart LR
         DE --> CS
     end
 
-    subgraph Backend["Muze Backend (Spring Boot 4.1.2 · Java 21 Virtual Threads)"]
-        SEC["SecurityFilterChain\n+ JwtAuthenticationFilter"]
+    subgraph Cluster["Stateless App Nodes (Java 21 Virtual Threads · Spring Boot 4.1.2)"]
+        SEC["SecurityFilterChain + JwtAuthenticationFilter"]
         REST["REST Controllers\nAuthController · RoomController · AudiusController"]
-        WSH["MuzeHandshakeInterceptor\n+ MuzeWebSocketHandler"]
-        SR["SessionRegistry\n(ConcurrentWebSocketSessionDecorator)"]
-        SVC["Services\nRoomService · ClockSyncService · AuthService · AudiusService"]
-        DOM["Domain Aggregate & Repos\nRoom (AtomicReference) · InMemoryRoomRepository · UserRepository"]
+        WSH["MuzeHandshakeInterceptor + MuzeWebSocketHandler\n(Participant Lock Stripes + Generation Fencing)"]
+        SR["SessionRegistry\n(ConcurrentWebSocketSessionDecorator 256 KB)"]
+        SVC["Services\nRoomService · RoomPresenceService · ClockSyncService\nAuthService · AudiusService · StreamUrlValidator"]
+        ADAPT["State & Event Adapters\nLocal (InMemory / LocalLock / LocalEvent)\nOR Redis (Lua CAS / RedisLock / PubSub)"]
         ACT["Actuator + Micrometer\n(/actuator/health, /prometheus)"]
 
         SEC --> REST
         REST --> SVC
         WSH --> SR
         WSH --> SVC
-        SVC --> DOM
+        SVC --> ADAPT
         SVC --> ACT
     end
 
-    subgraph External["External Persistence & Media"]
-        DB[("PostgreSQL 16 (Prod)\nH2 File DB (Dev)")]
-        AUD["Audius Network\n(api.audius.co/v1 + IPFS/CDN)"]
+    subgraph Infra["Distributed State, Persistence & Media"]
+        REDIS[("Redis 7 (Optional Cluster Mode)\nLua CAS Snapshots · SET NX Locks\nOrdered Pub/Sub · Presence TTL")]
+        DB[("PostgreSQL 16 (Flyway V1)\nH2 File DB in Local Dev")]
+        AUD["Audius Network\n(api.audius.co/v1 + CDN)"]
     end
 
     WSC <-->|"WebSocket (/ws)"| WSH
     UI -->|"HTTPS REST (/api/v1/*)"| SEC
-    SVC -->|"Spring Data JPA (User)"| DB
+    ADAPT -->|"muze.redis.enabled=true"| REDIS
+    SVC -->|"Spring Data JPA + Flyway validate"| DB
     SVC -->|"RestClient (15m TTL Cache)"| AUD
     UI -.->|"Direct Audio Stream (Zero Server Egress)"| AUD
 ```
@@ -108,44 +112,43 @@ flowchart LR
 
 ### 1. Dead-Reckoning Timeline Equation
 
-Rather than streaming continuous position ticks, `AnchorTimeline` stores an immutable snapshot $(P_0, t_0, r, \text{status}, \text{epoch})$ and calculates position at any server timestamp $t_{\text{server}}$ as:
+Rather than streaming continuous position ticks, `AnchorTimeline` stores an immutable snapshot $(P_0, t_0, r, \text{status}, \text{epoch})$ and evaluates track position at server timestamp $t_{\text{server}}$ as:
 
 $$P(t) = \begin{cases} P_0 + \max(0, t_{\text{server}} - t_0) \times r & \text{if status} = \text{PLAYING} \\ P_0 & \text{if status} = \text{PAUSED} \end{cases}$$
 
-*(During a track switch or queue skip, $t_0$ includes a `1,500 ms` pre-roll lead time so $\max(0, t_{\text{server}} - t_0)$ holds position cleanly at `0:00` while browsers buffer the stream.)*
+*(On track switch or queue skip, $t_0$ includes a `1,500 ms` pre-roll lead time so $\max(0, t_{\text{server}} - t_0)$ remains at `0:00` during initial browser buffering.)*
 
-Every room timeline update executes lock-free via `AtomicReference<AnchorTimeline>.updateAndGet(...)`.
-
-### 2. Calibration & Playback Sequence
+### 2. Multi-Node Playback & Pub/Sub Flow
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor Host as Host Browser
-    actor Listener as Listener Browser
-    participant WS as MuzeWebSocketHandler
-    participant RS as RoomService / Room
-    participant SR as SessionRegistry
+    actor Host as Host Browser (Node A)
+    actor Listener as Listener Browser (Node B)
+    participant WSA as MuzeWebSocketHandler (Node A)
+    participant RS as RoomService + Redis (Lock + Lua CAS)
+    participant PS as Redis Pub/Sub (Ordered Dispatch)
+    participant WSB as RedisRoomEventSubscriber (Node B)
 
-    Listener->>WS: HTTP Upgrade /ws?roomId=ABC123&token=...&passcode=...
-    Note over WS: Validates room (404), private passcode (403), and JWT signature
-    WS->>RS: joinRoom() -> register in ConcurrentHashMap
-    WS->>SR: sendToSession(SYNC_STATE) + broadcast(ROOM_PARTICIPANTS, ROOM_QUEUE_UPDATED)
+    Listener->>WSB: HTTP Upgrade /ws?roomId=ABC123&token=...&passcode=...
+    Note over WSB: Validates room (404), passcode (403), JWT signature & presence key
 
     loop Burst of 5 Probes (every 100ms, repeated every 30s)
-        Listener->>WS: CLOCK_SYNC_REQUEST (t0)
-        WS-->>Listener: CLOCK_SYNC_RESPONSE (t0, tServer)
-        Note over Listener: Picks min-RTT sample: theta = (tServer + RTT/2) - t1
+        Listener->>WSB: CLOCK_SYNC_REQUEST (t0)
+        WSB-->>Listener: CLOCK_SYNC_RESPONSE (t0, tServer)
+        Note over Listener: Selects min-RTT sample -> theta = (tServer + RTT/2) - t1
     end
 
-    Host->>WS: COMMAND_PLAY
-    WS->>RS: validateAuthority(HOST/CO_HOST) -> timeline.updateAndGet(PLAY)
-    WS->>SR: broadcastToRoom(SYNC_STATE with anchorPositionMs, anchorServerTimeMs, epochSequence)
-    SR-->>Host: SYNC_STATE
-    SR-->>Listener: SYNC_STATE
+    Host->>WSA: COMMAND_PLAY
+    WSA->>RS: Acquire RoomLock -> authority check -> timeline(PLAY) -> Lua CAS save (ver+1)
+    WSA->>PS: publishToRoom(SYNC_STATE with anchorPositionMs, anchorServerTimeMs, epochSequence)
+    PS-->>WSA: Local SessionRegistry fan-out
+    PS-->>WSB: Remote SessionRegistry fan-out
+    WSA-->>Host: SYNC_STATE
+    WSB-->>Listener: SYNC_STATE (client ignores stale epochSequence < lastSyncEpoch)
 
     loop Every 300ms (AudioDriftEngine)
-        Note over Listener: Computes delta = actualMs - targetMs<br/><50ms: IN_SYNC (1.0x)<br/>50-200ms: SOFT_NUDGE (1.03x / 0.97x)<br/>200-400ms: SOFT_NUDGE (1.05x / 0.95x)<br/>>400ms: HARD_SNAP (3s cooldown)
+        Note over Listener: delta = actualMs - targetMs | <50ms: IN_SYNC | 50-400ms: tempo nudge | >400ms: hard seek
     end
 ```
 
@@ -153,15 +156,16 @@ sequenceDiagram
 
 ## Concurrency, Backpressure & Fault Tolerance
 
-| Engineering Challenge | Solution in `muze` | Implementation |
+| Engineering Challenge | Mechanism | Implementation |
 | :--- | :--- | :--- |
-| **Timeline Updates** | Atomic state swaps (`AtomicReference.updateAndGet`) with monotonic `epochSequence` | [Room.java](src/main/java/com/muze/domain/model/Room.java), [AnchorTimeline.java](src/main/java/com/muze/domain/model/AnchorTimeline.java) |
-| **Slow Consumer OOM & Frame Collision** | Bounded session decorator (**256 KB** buffer limit, **5,000 ms** send timeout) | [SessionRegistry.java](src/main/java/com/muze/websocket/SessionRegistry.java) |
-| **Concurrent Broadcasts & Queue** | `ConcurrentHashMap` for rooms/participants + `CopyOnWriteArraySet` / `CopyOnWriteArrayList` for sessions and queue | [SessionRegistry.java](src/main/java/com/muze/websocket/SessionRegistry.java), [Room.java](src/main/java/com/muze/domain/model/Room.java) |
-| **Host Disconnect / Orphaned Rooms** | Synchronized failover promoting earliest-joined non-guest participant; guest-only rooms auto-close with `ROOM_CLOSED` | [Room.java](src/main/java/com/muze/domain/model/Room.java), [MuzeWebSocketHandler.java](src/main/java/com/muze/websocket/MuzeWebSocketHandler.java) |
-| **Concurrency & Container RAM** | Java 21 Virtual Threads (`spring.threads.virtual.enabled=true`) + G1GC (`-XX:MaxRAMPercentage=65.0`) tuned for 512 MB containers | [application.yml](src/main/resources/application.yml), [Dockerfile](Dockerfile) |
-| **External API Rate Limiting** | In-memory 15-minute TTL cache on search queries (`500` entries) and tracks (`1000` entries) with 4s/6s HTTP timeouts | [AudiusService.java](src/main/java/com/muze/service/audius/AudiusService.java) |
-| **Password, Token & `/ws` Security** | Salted BCrypt (`strength=10`), field-level validation feedback, HMAC-SHA256 JWT (`24h` expiry) via `OncePerRequestFilter`, signed creator IDs, and handshake JWT/passcode enforcement | [AuthService.java](src/main/java/com/muze/service/security/AuthService.java), [JwtService.java](src/main/java/com/muze/service/security/JwtService.java), [MuzeHandshakeInterceptor.java](src/main/java/com/muze/websocket/MuzeHandshakeInterceptor.java) |
+| **Multi-Node State Races** | Optimistic Lua CAS save & delete (`SAVE_CAS_SCRIPT`, `DELETE_CAS_SCRIPT`) rejecting stale versions (`409 Conflict`) and absent-key resurrection | [RedisRoomRepository.java](src/main/java/com/muze/domain/repository/RedisRoomRepository.java) |
+| **Distributed Mutual Exclusion** | `SET NX EX` per-room lock (3s lease, 2s wait) with Lua token-checked unlock and isolated unlock failure logging; maps lock waits to `503` | [RedisRoomLockManager.java](src/main/java/com/muze/service/lock/RedisRoomLockManager.java), [LocalRoomLockManager.java](src/main/java/com/muze/service/lock/LocalRoomLockManager.java) |
+| **Event Ordering Across Nodes** | Single-thread `RedisMessageListenerContainer` executor + client `epochSequence` and snapshot `revision` guards | [RedisConfig.java](src/main/java/com/muze/config/RedisConfig.java), [MuzeMessage.java](src/main/java/com/muze/websocket/dto/MuzeMessage.java), [app.js](src/main/resources/static/js/app.js) |
+| **Disconnect Retry & Reconnect Fencing** | Bounded `pendingDisconnects` queue retried on lock/CAS conflicts, per-`(roomId, userId)` 256-stripe lifecycle lock, and generation tokens | [MuzeWebSocketHandler.java](src/main/java/com/muze/websocket/MuzeWebSocketHandler.java), [RoomService.java](src/main/java/com/muze/service/RoomService.java) |
+| **Crashed-Node Ghost Hosts** | 60s Redis presence TTL refreshed by heartbeats + 15s reconciler closing orphaned local rooms and promoting surviving hosts | [RoomPresenceService.java](src/main/java/com/muze/service/RoomPresenceService.java) |
+| **Slow Consumer OOM & Frame Collision** | `ConcurrentWebSocketSessionDecorator` (**256 KB** buffer cap, **5,000 ms** timeout) on all outgoing session frames | [SessionRegistry.java](src/main/java/com/muze/websocket/SessionRegistry.java) |
+| **Stream, Artwork & Auth Security** | BCrypt(`10`), 32+ byte `JWT_SECRET` in `prod`, signed `/ws` JWT checks, private-room salted passcodes, strict URL traversal/authority sanitization | [JwtService.java](src/main/java/com/muze/service/security/JwtService.java), [MuzeHandshakeInterceptor.java](src/main/java/com/muze/websocket/MuzeHandshakeInterceptor.java), [StreamUrlValidator.java](src/main/java/com/muze/service/StreamUrlValidator.java) |
+| **Container & Runtime Efficiency** | Java 21 Virtual Threads (`spring.threads.virtual.enabled=true`) + G1GC (`-XX:MaxRAMPercentage=65.0`) + Flyway schema validation | [application.yml](src/main/resources/application.yml), [Dockerfile](Dockerfile), [V1__create_users_table.sql](src/main/resources/db/migration/V1__create_users_table.sql) |
 
 ---
 
@@ -170,41 +174,49 @@ sequenceDiagram
 ```text
 muze/
 ├── .github/workflows/
-│   └── ci.yml                               # GitHub Actions CI (JUnit 5 tests + Docker buildx verification)
+│   └── ci.yml                               # GitHub Actions CI (JUnit 5 suite + Docker Buildx check)
 ├── src/main/java/com/muze/
 │   ├── MuzeApplication.java                 # Spring Boot entry point
 │   ├── config/
-│   │   ├── JacksonConfig.java               # Primary ObjectMapper (FAIL_ON_UNKNOWN_PROPERTIES=false)
+│   │   ├── JacksonConfig.java               # Primary ObjectMapper configuration
+│   │   ├── RedisConfig.java                 # Single-threaded Pub/Sub dispatch & @EnableScheduling (redis.enabled=true)
 │   │   ├── SecurityConfig.java              # Stateless SecurityFilterChain, CORS, BCryptPasswordEncoder(10)
-│   │   └── WebSocketConfig.java             # Registers /ws handler & handshake interceptor
+│   │   └── WebSocketConfig.java             # Registers /ws endpoint and handshake interceptor
 │   ├── domain/
-│   │   ├── model/                           # AnchorTimeline, Room, Participant, ParticipantRole,
+│   │   ├── model/                           # AnchorTimeline, Room, RoomSnapshot, Participant, ParticipantRole,
 │   │   │                                    # PlaybackStatus, TrackMetadata, QueuedTrack, User (@Entity)
-│   │   └── repository/                      # RoomRepository, InMemoryRoomRepository, UserRepository (JPA)
+│   │   └── repository/                      # RoomRepository, InMemoryRoomRepository, RedisRoomRepository (Lua CAS),
+│   │                                        # ConcurrentRoomModificationException, UserRepository (JPA)
 │   ├── service/
 │   │   ├── ClockSyncService.java            # Authoritative epoch clock + Micrometer probe counter
-│   │   ├── RoomService.java                 # Room lifecycle, authority checks, playback & FIFO queue
+│   │   ├── RoomPresenceService.java         # Shared Redis presence TTL tracker & crashed-node reconciler
+│   │   ├── RoomService.java                 # Locked room lifecycle, authority checks, FIFO queue, disconnect retries
+│   │   ├── StreamUrlValidator.java          # Stream host allowlist, traversal/control-char/authority sanitization
 │   │   ├── audius/AudiusService.java        # RestClient integration + 15m TTL caches
+│   │   ├── lock/                            # RoomLockManager, LocalRoomLockManager, RedisRoomLockManager, RoomLockTimeoutException
 │   │   └── security/                        # AuthService, JwtService, JwtAuthenticationFilter
 │   ├── web/
 │   │   ├── AuthController.java              # /api/v1/auth (register, login, me)
-│   │   ├── RoomController.java              # /api/v1/rooms (create, active, verify, get)
+│   │   ├── RoomController.java              # /api/v1/rooms (create, active, verify, get; 409/503 error mapping)
 │   │   ├── AudiusController.java            # /api/v1/audius (search, trending, track details)
 │   │   └── dto/                             # ActiveRoomSummaryDto, CreateRoomRequest, RoomResponse, auth/*
 │   └── websocket/
-│       ├── MuzeHandshakeInterceptor.java    # Validates room, private passcode, & JWT claims on HTTP upgrade
-│       ├── MuzeWebSocketHandler.java        # Dispatches commands and broadcasts room state
+│       ├── MuzeHandshakeInterceptor.java    # Validates room, private passcode, & JWT claims on /ws upgrade
+│       ├── MuzeWebSocketHandler.java        # Command dispatch, ObjectProvider presence wiring, fenced disconnect retry
 │       ├── SessionRegistry.java             # Thread-safe room/session map with bounded decorators
-│       └── dto/                             # MessageType, MuzeMessage
+│       ├── dto/                             # MessageType, MuzeMessage (incl. revision & snapshot helpers)
+│       └── pubsub/                          # RoomEventPublisher, LocalRoomEventPublisher, RedisRoomEventPublisher/Subscriber
 ├── src/main/resources/
-│   ├── application.yml                      # Default (H2 file DB) & 'prod' (PostgreSQL) profiles + sync tuning
+│   ├── application.yml                      # Default (H2 + in-memory) & 'prod' (PostgreSQL + optional Redis) profiles
+│   ├── db/migration/
+│   │   └── V1__create_users_table.sql       # Initial Flyway baseline schema for users
 │   └── static/                              # index.html, css/app.css, js/{app,ws-client,clock-sync,audio-drift-engine}.js
-├── src/test/java/com/muze/                  # 48 JUnit 5 unit & WebSocket integration tests
-├── docs/images/                             # Desktop & mobile UI screenshots rendered in README
+├── src/test/java/com/muze/                  # 62 JUnit 5 unit & integration tests across 15 test suites
+├── docs/images/                             # UI preview assets
 ├── load-tests/
 │   └── ws-load-test.js                      # k6 WebSocket stress test (100 concurrent VUs)
 ├── Dockerfile                               # Multi-stage build (Maven 3.9.9 -> Temurin 21 JRE, non-root user)
-├── docker-compose.yml                       # PostgreSQL 16 + muze-app stack with healthchecks
+├── docker-compose.yml                       # PostgreSQL 16 + authenticated Redis 7 + muze-app stack
 ├── .env.example                             # Environment variable template for Docker Compose
 ├── LICENSE                                  # MIT License
 └── pom.xml                                  # Maven build descriptor (Java 21, Spring Boot 4.1.2)
@@ -218,56 +230,64 @@ muze/
 
 | Endpoint | Method | Access | Description |
 | :--- | :---: | :---: | :--- |
-| `/api/v1/auth/register` | `POST` | Public | Registers a verified user (`ROLE_USER`), hashes password with BCrypt, returns JWT (or descriptive `400` field error) |
-| `/api/v1/auth/login` | `POST` | Public | Authenticates via username or email, returns JWT |
+| `/api/v1/auth/register` | `POST` | Public | Registers a verified user (`ROLE_USER`), hashes password with BCrypt, returns JWT (or field-level `400`) |
+| `/api/v1/auth/login` | `POST` | Public | Authenticates via username or email and returns JWT |
 | `/api/v1/auth/me` | `GET` | Bearer JWT | Validates current JWT and returns username/authorities |
-| `/api/v1/rooms` | `POST` | Bearer JWT | Creates a public or private room (`401` if unauthenticated, `400` if private passcode is blank; binds signed JWT `userId`) |
+| `/api/v1/rooms` | `POST` | Bearer JWT | Creates public or private room (`401` unauthenticated, `400` blank private passcode; uses signed JWT `userId`) |
 | `/api/v1/rooms/active` | `GET` | Public | Lists active room summaries (`ActiveRoomSummaryDto`) |
-| `/api/v1/rooms/{roomId}` | `GET` | Public | Returns canonical room snapshot (`RoomResponse`, including `isPublic`) |
-| `/api/v1/rooms/{roomId}/verify` | `POST` | Public | Verifies a private room's passcode before joining (passcode is also enforced on `/ws` upgrade) |
+| `/api/v1/rooms/{roomId}` | `GET` | Public | Returns room state (`RoomResponse`); concurrent writes/locks map to `409` / `503` |
+| `/api/v1/rooms/{roomId}/verify` | `POST` | Public | Verifies a private room's passcode prior to WebSocket upgrade |
 | `/api/v1/audius/search?q=&limit=15` | `GET` | Public | Searches Audius catalog (queries `< 2` chars short-circuit to empty) |
-| `/api/v1/audius/trending?limit=15` | `GET` | Public | Returns trending tracks from Audius |
+| `/api/v1/audius/trending?limit=15` | `GET` | Public | Fetches trending tracks from Audius |
 | `/api/v1/audius/tracks/{trackId}` | `GET` | Public | Resolves track metadata and stream URL for a track ID |
-| `/actuator/health`, `/actuator/prometheus` | `GET` | Public | Container liveness probe and Prometheus metrics (`muze.rooms.created`, `muze.commands.processed`, `muze.clock.sync.probes`) |
+| `/actuator/health`, `/actuator/prometheus` | `GET` | Public | Liveness probe and Prometheus metrics (`muze.rooms.created`, `muze.commands.processed`, `muze.clock.sync.probes`) |
 
 ### WebSocket Protocol (`/ws`)
 
-- **Handshake:** `/ws?roomId={ROOM_ID}&username={USERNAME}&token={JWT}&passcode={PASSCODE}` *(Server verifies `token` for verified members, assigns a fresh `g_<uuid>` ID to guests ignoring client `userId`, and rejects invalid private-room passcodes with `403`.)*
+- **Handshake:** `/ws?roomId={ROOM_ID}&username={USERNAME}&token={JWT}&passcode={PASSCODE}` *(Enforces room existence `404`, private-room passcode `403`, valid JWT for verified users, and server-generated `g_<uuid>` IDs for guests.)*
 - **Client $\rightarrow$ Server:** `CLOCK_SYNC_REQUEST`, `COMMAND_PLAY`, `COMMAND_PAUSE`, `COMMAND_SEEK`, `COMMAND_SELECT_TRACK`, `COMMAND_ENQUEUE_TRACK`, `COMMAND_SKIP_TRACK`, `COMMAND_REMOVE_QUEUED_TRACK`, `HEARTBEAT`
-- **Server $\rightarrow$ Client:** `CLOCK_SYNC_RESPONSE`, `SYNC_STATE`, `ROOM_PARTICIPANTS`, `ROOM_QUEUE_UPDATED`, `ROOM_CLOSED`, `ERROR`
+- **Server $\rightarrow$ Client:** `CLOCK_SYNC_RESPONSE`, `SYNC_STATE` (monotone `epochSequence`), `ROOM_PARTICIPANTS`, `ROOM_QUEUE_UPDATED` (with snapshot `revision`), `ROOM_CLOSED`, `ERROR`
 
 ---
 
-## Getting Started
+## Getting Started & Multi-Node Verification
 
 ### Prerequisites
 
-- **Option A (Docker):** Docker Desktop / Docker Engine + Docker Compose
-- **Option B (Local Dev):** JDK 21+
+- **Option A (Full Distributed Stack via Docker):** Docker Desktop / Docker Engine + Docker Compose
+- **Option B (Local Single-Node Dev):** JDK 21+
 
-### Option A: Run Full Stack with Docker Compose (PostgreSQL 16 + Muze)
+### Option A: Run PostgreSQL + Redis + Muze with Docker Compose
 
-1. Clone the repository and create your local environment file from the template:
+1. Clone the repository and create your local environment file:
    ```bash
    git clone https://github.com/4kashpandey/muze.git
    cd muze
    cp .env.example .env
    ```
-2. Edit `.env` with your chosen database password and a 32+ character `JWT_SECRET`.
+2. Update `.env` with strong values for `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, and a 32+ character `JWT_SECRET`.
 3. Build and start the stack:
    ```bash
    docker compose up -d --build
    ```
-   Docker waits for `muze-postgres` (`pg_isready`) to become healthy before starting `muze-server` under the `prod` Spring profile (`h2.console.enabled=false`).
-4. Open **`http://localhost:8080`** in your browser.
-5. Useful operational commands:
-   ```bash
-   docker compose ps
-   docker compose logs -f muze-app
-   docker compose down
-   ```
+   Compose waits for both `muze-postgres` (`pg_isready`) and authenticated `muze-redis` (`redis-cli ping`, bound to `127.0.0.1:6379`) to become healthy before starting `muze-server` with `SPRING_PROFILES_ACTIVE=prod` and `MUZE_REDIS_ENABLED=true`.
+4. Open **`http://localhost:8080`**.
 
-### Option B: Run Locally with Maven Wrapper (Embedded H2 DB)
+#### Verifying Redis State, Locks, Pub/Sub & Presence Live
+
+With `docker compose up` running, you can inspect Redis directly from your terminal:
+
+```bash
+# Inspect live room snapshots, version counters, active set, and presence TTL keys
+docker exec -it muze-redis redis-cli -a "<YOUR_REDIS_PASSWORD>" KEYS "muze:*"
+
+# Watch real-time cross-node Pub/Sub frames while pressing Play / Pause / Skip in the UI
+docker exec -it muze-redis redis-cli -a "<YOUR_REDIS_PASSWORD>" SUBSCRIBE "muze:room:events"
+```
+
+### Option B: Run Locally with Maven Wrapper (Embedded H2 + In-Memory Mode)
+
+With `MUZE_REDIS_ENABLED` unset (`false` by default), the application boots standalone without Redis using `InMemoryRoomRepository`, `LocalRoomLockManager`, and `LocalRoomEventPublisher`:
 
 ```bash
 # Windows PowerShell
@@ -278,7 +298,19 @@ muze/
 ```
 
 - Application UI: **`http://localhost:8080`**
-- H2 Web Console (local dev profile only): **`http://localhost:8080/h2-console`** (JDBC URL: `jdbc:h2:file:./data/muzedb`, user: `sa`, blank password)
+- H2 Web Console (default profile only): **`http://localhost:8080/h2-console`** (`jdbc:h2:file:./data/muzedb`, user `sa`, blank password)
+
+### Enabling Redis in Cloud Deployments (Render / Managed Redis)
+
+Single-instance deployments work with default `MUZE_REDIS_ENABLED=false`. To run multiple horizontal instances behind a load balancer, attach a managed Redis instance (e.g., Upstash / Redis Cloud / Render Key Value) and configure:
+
+```text
+MUZE_REDIS_ENABLED=true
+REDIS_HOST=<redis-host>
+REDIS_PORT=<redis-port>
+REDIS_PASSWORD=<redis-password>
+REDIS_SSL=true   # if TLS is required by provider
+```
 
 ---
 
@@ -294,7 +326,7 @@ muze/
 ./mvnw clean test --batch-mode
 ```
 
-The suite contains **48 JUnit 5 unit and integration tests**:
+The suite contains **62 JUnit 5 unit and integration tests** across **15 test classes**:
 
 | Test Class | Tests | Coverage |
 | :--- | :---: | :--- |
@@ -306,23 +338,25 @@ The suite contains **48 JUnit 5 unit and integration tests**:
 | `AudiusServiceTest` | 2 | Short-query guard, null/blank ID validation |
 | `AuthControllerTest` | 1 | Descriptive validation error messages on invalid registration input |
 | `AudiusControllerTest` | 1 | Search & trending endpoint delegation |
-| `RoomControllerTest` | 4 | Auth enforcement (`401`), signed creator ID, blank passcode rejection, room visibility |
-| `RoomServiceTest` | 7 | Playback authority, `1.5s` autoplay pre-roll buffer, queue commands, leader election, guest-only room pruning |
+| `RoomControllerTest` | 5 | Auth enforcement (`401`), signed creator ID, blank passcode rejection, visibility, `503`/`409` handling |
+| `RoomServiceTest` | 9 | Authority enforcement, `1.5s` pre-roll buffer, queue limits, leader election, retry recovery & versioned delete |
 | `MuzeHandshakeInterceptorTest` | 6 | JWT enforcement, guest `userId` anti-spoofing, private passcodes, 404 check |
+| `MuzeWebSocketHandlerDisconnectTest` | 4 | Deferred disconnect retention on lock/CAS errors, reconnect guard, concurrent lifecycle fencing |
 | `MuzeWebSocketIntegrationTest` | 3 | Live `/ws` sync, clock probe, multi-client `COMMAND_PLAY` broadcast, `403` rejection |
-| `MuzeApplicationTests` | 1 | Full Spring Boot application context startup |
+| `RedisStateAndLockTest` | 7 | Hashed snapshot round-trip, nanosecond join order, Lua CAS save/delete & absent-key rejection, lock unlock/timeout, Pub/Sub retry/dispatch, presence reconciliation, URL sanitization |
+| `MuzeApplicationTests` | 1 | Full Spring Boot application context startup with Flyway & optional Redis disabled |
 
 ### Automated CI Pipeline
 
-Every push or pull request to `main` runs [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
-1. **`test`:** Checks out source, configures Eclipse Temurin Java 21 with Maven caching, and runs `./mvnw clean test --batch-mode`.
-2. **`docker-verify`:** Runs after `test` succeeds and verifies the multi-stage `Dockerfile` builds cleanly with Buildx & GitHub Actions layer caching (`push: false`).
+Every push or pull request to `main` triggers [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
+1. **`test`:** Configures Temurin Java 21 with Maven cache and executes `./mvnw clean test --batch-mode`.
+2. **`docker-verify`:** Verifies multi-stage `Dockerfile` build with Docker Buildx & GitHub Actions cache (`push: false`).
 
 ---
 
 ## Performance & Load Testing (k6)
 
-A reproducible [k6 WebSocket load test](load-tests/ws-load-test.js) ramps up to **100 concurrent listeners** in a single room, sending Cristian clock-sync probes (`CLOCK_SYNC_REQUEST`) and heartbeats over 50 seconds.
+A reproducible [k6 WebSocket load test](load-tests/ws-load-test.js) ramps up to **100 concurrent listeners** in a room, issuing Cristian clock-sync probes (`CLOCK_SYNC_REQUEST`) and heartbeats over 50 seconds.
 
 ```bash
 # 1. Start the app locally
@@ -332,7 +366,7 @@ A reproducible [k6 WebSocket load test](load-tests/ws-load-test.js) ramps up to 
 k6 run load-tests/ws-load-test.js
 ```
 
-**Observed Local Benchmark Results** *(100 max VUs, 3s session churn against `localhost:8080`)*:
+**Observed Local Benchmark Results** *(100 max VUs, 3s session churn against `localhost:8080`, single-node in-memory mode)*:
 
 | Metric | Result | Notes |
 | :--- | :---: | :--- |
@@ -344,10 +378,11 @@ k6 run load-tests/ws-load-test.js
 
 ---
 
-## Known Limitations & Next Improvements
+## Operational Notes & Roadmap
 
-- **Single-Instance Room State:** Active rooms and WebSocket sessions are kept in memory on a single server instance (`InMemoryRoomRepository` + `SessionRegistry`). Active rooms reset on server restart (registered `User` accounts remain persisted in PostgreSQL/Neon), and scaling across multiple backend instances would require adding an external broker such as **Redis Pub/Sub**.
-- **External Stream Buffering:** Because tracks stream directly from decentralized Audius nodes, initial buffering latency can vary across devices before the client drift loop pulls playback back into sync.
-- **Next Improvements:**
-  - Optional **Redis Pub/Sub** adapter for multi-instance horizontal scaling
-  - Optional **JaCoCo** test-coverage reporting in GitHub Actions CI
+- **Clock Synchronization Assumption Across Nodes:** In multi-instance deployments, `ClockSyncService` reads `System.currentTimeMillis()` from the local node, assuming host OS clocks across cluster instances are synchronized via NTP/chrony (within standard millisecond bounds).
+- **External Stream Buffering:** Because audio streams directly from decentralized Audius nodes, initial buffering latency varies across networks before `AudioDriftEngine` converges playback position.
+- **Next Milestones:**
+  - User-owned persistent playlists (`Flyway V2/V3` schema + single-action queue-into-room playback)
+  - Testcontainers integration tests executing `RedisRoomRepository` Lua scripts and `Flyway` migrations against real Redis 7 & PostgreSQL 16 containers in CI
+  - Optional JaCoCo test-coverage reporting in GitHub Actions
