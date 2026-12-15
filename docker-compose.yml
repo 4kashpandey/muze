@@ -23,6 +23,24 @@ services:
       - muze-network
 
   # ----------------------------------------------------------------------------
+  # Redis Service (Authenticated, loopback-only host binding for local inspection)
+  # ----------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    container_name: muze-redis
+    restart: unless-stopped
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:-change_me_local_redis_pw}"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"${REDIS_PASSWORD:-change_me_local_redis_pw}\" ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - muze-network
+
+  # ----------------------------------------------------------------------------
   # Muze Spring Boot Application Service
   # ----------------------------------------------------------------------------
   muze-app:
@@ -34,6 +52,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy # Waits until PostgreSQL is 100% ready to accept connections!
+      redis:
+        condition: service_healthy
     ports:
       - "8080:8080"
     environment:
@@ -41,6 +61,10 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-muzedb}
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-muze}
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-change_me_local_dev_pw}
+      MUZE_REDIS_ENABLED: "true"
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-change_me_local_redis_pw}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required (copy .env.example to .env)}
     networks:
       - muze-network
