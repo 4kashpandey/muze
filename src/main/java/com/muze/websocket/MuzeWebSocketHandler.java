@@ -7,10 +7,13 @@ import com.muze.domain.model.QueuedTrack;
 import com.muze.domain.model.Room;
 import com.muze.domain.model.TrackMetadata;
 import com.muze.service.ClockSyncService;
+import com.muze.service.RoomPresenceService;
 import com.muze.service.RoomService;
 import com.muze.service.StreamUrlValidator;
 import com.muze.websocket.dto.MuzeMessage;
 import com.muze.websocket.dto.MessageType;
+import com.muze.websocket.pubsub.LocalRoomEventPublisher;
+import com.muze.websocket.pubsub.RoomEventPublisher;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -44,6 +47,8 @@ public class MuzeWebSocketHandler extends TextWebSocketHandler {
     private final RoomService roomService;
     private final ClockSyncService clockSyncService;
     private final SessionRegistry sessionRegistry;
+    private final RoomEventPublisher roomEventPublisher;
+    private final RoomPresenceService roomPresenceService;
     private final Object[] participantLocks = new Object[PARTICIPANT_LOCK_STRIPES];
     private final Map<PendingDisconnectKey, Long> pendingDisconnects = new ConcurrentHashMap<>();
     private final AtomicLong disconnectGeneration = new AtomicLong(0);
@@ -53,14 +58,14 @@ public class MuzeWebSocketHandler extends TextWebSocketHandler {
         return t;
     });
 
-    @Autowired
     public MuzeWebSocketHandler(
             ObjectMapper objectMapper,
             RoomService roomService,
             ClockSyncService clockSyncService,
             SessionRegistry sessionRegistry
     ) {
-        this(objectMapper, roomService, clockSyncService, sessionRegistry, true);
+        this(objectMapper, roomService, clockSyncService, sessionRegistry,
+                new LocalRoomEventPublisher(sessionRegistry), null, true);
     }
 
     MuzeWebSocketHandler(
@@ -70,10 +75,38 @@ public class MuzeWebSocketHandler extends TextWebSocketHandler {
             SessionRegistry sessionRegistry,
             boolean startReconcileScheduler
     ) {
+        this(objectMapper, roomService, clockSyncService, sessionRegistry,
+                new LocalRoomEventPublisher(sessionRegistry), null, startReconcileScheduler);
+    }
+
+    @Autowired
+    public MuzeWebSocketHandler(
+            ObjectMapper objectMapper,
+            RoomService roomService,
+            ClockSyncService clockSyncService,
+            SessionRegistry sessionRegistry,
+            RoomEventPublisher roomEventPublisher,
+            @Autowired(required = false) RoomPresenceService roomPresenceService
+    ) {
+        this(objectMapper, roomService, clockSyncService, sessionRegistry,
+                roomEventPublisher, roomPresenceService, true);
+    }
+
+    MuzeWebSocketHandler(
+            ObjectMapper objectMapper,
+            RoomService roomService,
+            ClockSyncService clockSyncService,
+            SessionRegistry sessionRegistry,
+            RoomEventPublisher roomEventPublisher,
+            RoomPresenceService roomPresenceService,
+            boolean startReconcileScheduler
+    ) {
         this.objectMapper = objectMapper;
         this.roomService = roomService;
         this.clockSyncService = clockSyncService;
         this.sessionRegistry = sessionRegistry;
+        this.roomEventPublisher = roomEventPublisher;
+        this.roomPresenceService = roomPresenceService;
         for (int i = 0; i < participantLocks.length; i++) {
             participantLocks[i] = new Object();
         }
@@ -105,6 +138,9 @@ public class MuzeWebSocketHandler extends TextWebSocketHandler {
                 roomService.joinRoom(roomId, userId, username, isGuest);
                 sessionRegistry.register(session, roomId, userId, username);
                 pendingDisconnects.remove(new PendingDisconnectKey(roomId, userId));
+                if (roomPresenceService != null) {
+                    roomPresenceService.markPresent(roomId, userId);
+                }
                 room = roomService.getRoomOrThrow(roomId);
             }
             AnchorTimeline timeline = room.getTimeline();
@@ -166,7 +202,13 @@ public class MuzeWebSocketHandler extends TextWebSocketHandler {
                 case COMMAND_ENQUEUE_TRACK -> handleEnqueueTrack(roomId, userId, info.username(), msg);
                 case COMMAND_SKIP_TRACK -> handleSkipTrack(roomId, userId);
                 case COMMAND_REMOVE_QUEUED_TRACK -> handleRemoveQueuedTrack(roomId, userId, msg.queueId());
-                case HEARTBEAT -> roomService.getRoom(roomId).ifPresent(r -> r.recordHeartbeat(userId));
+                case HEARTBEAT -> {
+                    if (roomPresenceService != null) {
+                        roomPresenceService.markPresent(roomId, userId);
+                    } else {
+                        roomService.getRoom(roomId).ifPresent(r -> r.recordHeartbeat(userId));
+                    }
+                }
                 default -> log.warn("Unhandled message type: {}", msg.type());
             }
 
@@ -186,6 +228,9 @@ public class MuzeWebSocketHandler extends TextWebSocketHandler {
             SessionRegistry.SessionInfo info = infoOpt.get();
             synchronized (participantLock(info.roomId(), info.userId())) {
                 if (!sessionRegistry.hasLocalUserInRoom(info.roomId(), info.userId())) {
+                    if (roomPresenceService != null) {
+                        roomPresenceService.clearPresence(info.roomId(), info.userId());
+                    }
                     long gen = disconnectGeneration.incrementAndGet();
                     cleanupDisconnectedParticipant(info.roomId(), info.userId(), gen, true);
                 }
@@ -232,11 +277,11 @@ public class MuzeWebSocketHandler extends TextWebSocketHandler {
                 }
             } else {
                 log.info("Room [{}] ended with no authorized members remaining. Broadcasting ROOM_CLOSED.", roomId);
-                sessionRegistry.broadcastToRoom(
+                roomEventPublisher.publishRoomClosed(
                         roomId,
-                        MuzeMessage.roomClosed("The host has left the room and no authorized members remain. Session ended.")
+                        MuzeMessage.roomClosed("The host has left the room and no authorized members remain. Session ended."),
+                        "Room closed: no authorized members remain"
                 );
-                sessionRegistry.closeRoomSessions(roomId, "Room closed: no authorized members remain");
             }
             return true;
         } catch (Exception e) {
@@ -288,25 +333,8 @@ public class MuzeWebSocketHandler extends TextWebSocketHandler {
     }
 
     private void broadcastSyncState(String roomId, Room room) {
-        AnchorTimeline timeline = room.getTimeline();
         long now = clockSyncService.getCurrentServerEpochMs();
-
-        MuzeMessage sync = MuzeMessage.syncState(
-                roomId,
-                room.getCurrentTrackId(),
-                room.getCurrentTrackUrl(),
-                room.getCurrentTrackTitle(),
-                room.getCurrentTrackArtist(),
-                room.getCurrentTrackArtworkUrl(),
-                room.getCurrentTrackDurationMs(),
-                timeline.status().name(),
-                timeline.anchorPositionMs(),
-                timeline.anchorServerTimeMs(),
-                timeline.playbackRate(),
-                timeline.epochSequence(),
-                now
-        );
-        sessionRegistry.broadcastToRoom(roomId, sync);
+        roomEventPublisher.publishToRoom(roomId, MuzeMessage.syncStateFromRoom(room, now));
     }
 
     private void broadcastRoster(String roomId, Room room) {
@@ -314,7 +342,7 @@ public class MuzeWebSocketHandler extends TextWebSocketHandler {
                 .map(p -> new MuzeMessage.ParticipantDto(p.userId(), p.username(), p.role().name()))
                 .toList();
 
-        sessionRegistry.broadcastToRoom(roomId, MuzeMessage.participants(roomId, dtos));
+        roomEventPublisher.publishToRoom(roomId, MuzeMessage.participants(roomId, dtos));
     }
 
     private void handleEnqueueTrack(String roomId, String userId, String username, MuzeMessage msg) {
@@ -367,18 +395,6 @@ public class MuzeWebSocketHandler extends TextWebSocketHandler {
     }
 
     private void broadcastQueue(String roomId, Room room) {
-        List<MuzeMessage.QueuedTrackDto> dtos = room.getQueue().stream()
-                .map(q -> new MuzeMessage.QueuedTrackDto(
-                        q.queueId(),
-                        q.trackId(),
-                        q.streamUrl(),
-                        q.title(),
-                        q.artist(),
-                        q.artworkUrl(),
-                        q.durationMs(),
-                        q.addedByUsername()
-                ))
-                .toList();
-        sessionRegistry.broadcastToRoom(roomId, MuzeMessage.queueUpdated(roomId, dtos));
+        roomEventPublisher.publishToRoom(roomId, MuzeMessage.queueUpdatedFromRoom(room));
     }
 }

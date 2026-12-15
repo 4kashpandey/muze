@@ -77,6 +77,10 @@ public class SessionRegistry {
         return Optional.ofNullable(sessionMap.get(sessionId));
     }
 
+    public Set<String> getActiveRoomIds() {
+        return Set.copyOf(roomSessionsMap.keySet());
+    }
+
     public boolean hasLocalUserInRoom(String roomId, String userId) {
         Set<String> sIds = roomSessionsMap.get(roomId);
         if (sIds == null || sIds.isEmpty()) {

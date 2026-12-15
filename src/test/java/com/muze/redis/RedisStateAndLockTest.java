@@ -8,26 +8,36 @@ import com.muze.domain.repository.InMemoryRoomRepository;
 import com.muze.domain.repository.RedisRoomRepository;
 import com.muze.domain.repository.RoomRepository;
 import com.muze.service.ClockSyncService;
+import com.muze.service.RoomPresenceService;
 import com.muze.service.RoomService;
 import com.muze.service.StreamUrlValidator;
 import com.muze.service.audius.AudiusService;
 import com.muze.service.lock.LocalRoomLockManager;
 import com.muze.service.lock.RedisRoomLockManager;
 import com.muze.service.lock.RoomLockTimeoutException;
+import com.muze.websocket.SessionRegistry;
+import com.muze.websocket.dto.MessageType;
+import com.muze.websocket.dto.MuzeMessage;
+import com.muze.websocket.pubsub.RedisRoomEventPublisher;
+import com.muze.websocket.pubsub.RedisRoomEventSubscriber;
+import com.muze.websocket.pubsub.RoomEventPublisher;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.data.redis.connection.DefaultMessage;
 import org.springframework.data.redis.core.SetOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.data.redis.core.script.RedisScript;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -277,5 +287,87 @@ class RedisStateAndLockTest {
         roomService.leaveRoom(roomId, "usr_2");
 
         verify(spyRepo, times(8)).save(any(Room.class));
+    }
+
+    @Test
+    @DisplayName("Redis Pub/Sub retries transient publish errors and delivers ordered room/close events")
+    void testRedisPubSubRoutesEventsAndSuppressesDeliveryFailure() {
+        List<String> sentPayloads = new ArrayList<>();
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        AtomicInteger calls = new AtomicInteger(0);
+        doAnswer(inv -> {
+            if (calls.incrementAndGet() <= 2) {
+                throw new RedisConnectionFailureException("Pub/Sub down");
+            }
+            sentPayloads.add(inv.getArgument(1));
+            return null;
+        }).when(redisTemplate).convertAndSend(eq(RedisRoomEventPublisher.ROOM_EVENTS_CHANNEL), anyString());
+
+        SessionRegistry sessionRegistry = mock(SessionRegistry.class);
+        RedisRoomEventPublisher publisher = new RedisRoomEventPublisher(redisTemplate, objectMapper);
+        RedisRoomEventSubscriber subscriber = new RedisRoomEventSubscriber(sessionRegistry, objectMapper);
+
+        MuzeMessage sync = MuzeMessage.syncState("ROOM77", "t1", "https://api.audius.co/v1/tracks/t1/stream", "PLAYING", 0L, 123456L, 1.0, 2L, 123456L);
+        assertFalse(publisher.publishToRoom("ROOM77", sync), "Failed publish should return false without throwing");
+        assertTrue(publisher.publishToRoom("ROOM77", sync));
+        assertTrue(publisher.publishRoomClosed("ROOM77", MuzeMessage.roomClosed("Host left"), "Room closed"));
+
+        byte[] channelBytes = RedisRoomEventPublisher.ROOM_EVENTS_CHANNEL.getBytes(StandardCharsets.UTF_8);
+        subscriber.onMessage(new DefaultMessage(channelBytes, sentPayloads.get(0).getBytes(StandardCharsets.UTF_8)), null);
+        subscriber.onMessage(new DefaultMessage(channelBytes, sentPayloads.get(1).getBytes(StandardCharsets.UTF_8)), null);
+
+        verify(sessionRegistry).broadcastToRoom(eq("ROOM77"), argThat(m -> m.type() == MessageType.SYNC_STATE));
+        verify(sessionRegistry).broadcastToRoom(eq("ROOM77"), argThat(m -> m.type() == MessageType.ROOM_CLOSED));
+        verify(sessionRegistry).closeRoomSessions("ROOM77", "Room closed");
+    }
+
+    @Test
+    @DisplayName("RoomPresenceService reconciles deleted rooms locally and evicts expired dead-node hosts")
+    void testRoomPresenceReconciliation() {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        RedisRoomRepository redisRepo = mock(RedisRoomRepository.class);
+        RoomService roomService = mock(RoomService.class);
+        SessionRegistry sessionRegistry = mock(SessionRegistry.class);
+        RoomEventPublisher eventPublisher = mock(RoomEventPublisher.class);
+        ClockSyncService clockSyncService = new ClockSyncService(new SimpleMeterRegistry());
+
+        RoomPresenceService presenceService = new RoomPresenceService(
+                redisTemplate, redisRepo, roomService, sessionRegistry, eventPublisher, clockSyncService
+        );
+
+        // 1. Deleted room still tracked locally -> close local sessions
+        when(sessionRegistry.getActiveRoomIds()).thenReturn(Set.of("DEAD99"));
+        when(redisRepo.existsById("DEAD99")).thenReturn(false);
+
+        // 2. Active room with stale expired host (lastHeartbeat older than grace)
+        Room ghostRoom = new Room("GHOST1", "Ghost Lounge", "ghost_host", "GhostUser", null);
+        RoomSnapshot oldSnap = ghostRoom.toSnapshot();
+        RoomSnapshot.ParticipantSnapshot oldPart = oldSnap.participants().get(0);
+        RoomSnapshot staleSnap = new RoomSnapshot(
+                oldSnap.roomId(), oldSnap.name(), oldSnap.createdAtEpochMs(), oldSnap.isPublic(),
+                oldSnap.passcodeHash(), oldSnap.creatorUserId(), oldSnap.hostUserId(), oldSnap.version(),
+                oldSnap.currentTrackId(), oldSnap.currentTrackUrl(), oldSnap.currentTrackTitle(),
+                oldSnap.currentTrackArtist(), oldSnap.currentTrackArtworkUrl(), oldSnap.currentTrackDurationMs(),
+                oldSnap.timeline(),
+                List.of(new RoomSnapshot.ParticipantSnapshot(
+                        oldPart.userId(), oldPart.username(), oldPart.role(),
+                        oldPart.joinedAtEpochSeconds(), oldPart.joinedAtNanos(),
+                        System.currentTimeMillis() - 120_000L, oldPart.isGuest()
+                )),
+                oldSnap.queue()
+        );
+        Room staleRoom = Room.fromSnapshot(staleSnap);
+
+        when(redisRepo.findAll()).thenReturn(List.of(staleRoom));
+        when(sessionRegistry.hasLocalUserInRoom("GHOST1", "ghost_host")).thenReturn(false);
+        when(redisTemplate.hasKey("muze:presence:GHOST1:ghost_host")).thenReturn(false);
+        when(roomService.leaveRoomWithRetry("GHOST1", "ghost_host")).thenReturn(Optional.empty());
+        when(roomService.getRoom("GHOST1")).thenReturn(Optional.empty());
+
+        presenceService.reconcileRoomsAndPresence();
+
+        verify(sessionRegistry).closeRoomSessions(eq("DEAD99"), anyString());
+        verify(roomService).leaveRoomWithRetry("GHOST1", "ghost_host");
+        verify(eventPublisher).publishRoomClosed(eq("GHOST1"), any(), anyString());
     }
 }

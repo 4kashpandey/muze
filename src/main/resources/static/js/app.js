@@ -26,6 +26,8 @@ document.addEventListener('DOMContentLoaded', () => {
     let searchDebounceTimer = null;
     let pendingPrivateRoomId = null;
     let joinRequestSeq = 0;
+    let lastSyncEpoch = 0;
+    let lastQueueRevision = 0;
 
     // Muze Vinyl Record Artwork Placeholder
     const DEFAULT_VINYL_ARTWORK = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 24 24'><circle cx='12' cy='12' r='11' fill='%231B1F1D'/><circle cx='12' cy='12' r='7.5' fill='none' stroke='%232A302C' stroke-width='0.75'/><circle cx='12' cy='12' r='4' fill='%23D8B0C7'/><circle cx='12' cy='12' r='1.2' fill='%230F1110'/></svg>";
@@ -686,6 +688,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function startSession() {
         joinRequestSeq++;
+        lastSyncEpoch = 0;
+        lastQueueRevision = 0;
         if (wsClient) {
             wsClient.disconnect();
             wsClient = null;
@@ -768,6 +772,12 @@ document.addEventListener('DOMContentLoaded', () => {
         });
 
         wsClient.on('onSyncState', (msg) => {
+            if (msg.epochSequence != null && msg.epochSequence < lastSyncEpoch) {
+                return;
+            }
+            if (msg.epochSequence != null) {
+                lastSyncEpoch = msg.epochSequence;
+            }
             if (msg.userId) {
                 currentUser.userId = msg.userId;
             }
@@ -817,7 +827,13 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         });
 
-        wsClient.on('onQueueUpdated', (queue) => {
+        wsClient.on('onQueueUpdated', (queue, revision) => {
+            if (revision != null && revision < lastQueueRevision) {
+                return;
+            }
+            if (revision != null) {
+                lastQueueRevision = revision;
+            }
             currentQueue = queue || [];
             renderQueue(currentQueue);
         });

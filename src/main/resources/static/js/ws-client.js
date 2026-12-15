@@ -118,7 +118,7 @@ class MuzeWebSocketClient {
                 this.emit('onParticipants', msg.participants);
                 break;
             case 'ROOM_QUEUE_UPDATED':
-                this.emit('onQueueUpdated', msg.queue || []);
+                this.emit('onQueueUpdated', msg.queue || [], msg.revision ?? null);
                 break;
             case 'ROOM_CLOSED':
                 this.shouldReconnect = false;

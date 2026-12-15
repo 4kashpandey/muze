@@ -1,6 +1,8 @@
 package com.muze.websocket.dto;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.muze.domain.model.AnchorTimeline;
+import com.muze.domain.model.Room;
 
 import java.util.List;
 
@@ -27,7 +29,8 @@ public record MuzeMessage(
         List<ParticipantDto> participants,
         String errorMessage,
         String queueId,
-        List<QueuedTrackDto> queue
+        List<QueuedTrackDto> queue,
+        Long revision
 ) {
     public record ParticipantDto(
             String userId,
@@ -53,7 +56,7 @@ public record MuzeMessage(
                 clientTimestamp,
                 serverTimestamp,
                 serverTimestamp,
-                null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null
+                null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null
         );
     }
 
@@ -89,7 +92,7 @@ public record MuzeMessage(
                 anchorServerTimeMs,
                 playbackRate,
                 epochSequence,
-                null, null, null, null
+                null, null, null, null, null
         );
     }
 
@@ -136,19 +139,59 @@ public record MuzeMessage(
                 System.currentTimeMillis(),
                 null, null, null, null, null, null, null, null, null, null, null, null,
                 participants,
-                null, null, null
+                null, null, null, null
         );
     }
 
     public static MuzeMessage queueUpdated(String roomId, List<QueuedTrackDto> queue) {
+        return queueUpdated(roomId, queue, null);
+    }
+
+    public static MuzeMessage queueUpdated(String roomId, List<QueuedTrackDto> queue, Long revision) {
         return new MuzeMessage(
                 MessageType.ROOM_QUEUE_UPDATED,
                 roomId, null, null, null,
                 System.currentTimeMillis(),
                 null, null, null, null, null, null, null, null, null, null, null, null,
                 null, null, null,
-                queue
+                queue,
+                revision
         );
+    }
+
+    public static MuzeMessage syncStateFromRoom(Room room, long serverEpochTime) {
+        AnchorTimeline timeline = room.getTimeline();
+        return syncState(
+                room.getRoomId(),
+                room.getCurrentTrackId(),
+                room.getCurrentTrackUrl(),
+                room.getCurrentTrackTitle(),
+                room.getCurrentTrackArtist(),
+                room.getCurrentTrackArtworkUrl(),
+                room.getCurrentTrackDurationMs(),
+                timeline.status().name(),
+                timeline.anchorPositionMs(),
+                timeline.anchorServerTimeMs(),
+                timeline.playbackRate(),
+                timeline.epochSequence(),
+                serverEpochTime
+        );
+    }
+
+    public static MuzeMessage queueUpdatedFromRoom(Room room) {
+        List<QueuedTrackDto> dtos = room.getQueue().stream()
+                .map(q -> new QueuedTrackDto(
+                        q.queueId(),
+                        q.trackId(),
+                        q.streamUrl(),
+                        q.title(),
+                        q.artist(),
+                        q.artworkUrl(),
+                        q.durationMs(),
+                        q.addedByUsername()
+                ))
+                .toList();
+        return queueUpdated(room.getRoomId(), dtos, room.getVersion());
     }
 
     public static MuzeMessage roomClosed(String message) {
@@ -159,7 +202,7 @@ public record MuzeMessage(
                 null, null, null, null, null, null, null, null, null, null, null, null,
                 null,
                 message,
-                null, null
+                null, null, null
         );
     }
 
@@ -171,7 +214,7 @@ public record MuzeMessage(
                 null, null, null, null, null, null, null, null, null, null, null, null,
                 null,
                 message,
-                null, null
+                null, null, null
         );
     }
 }
