@@ -17,6 +17,7 @@ import com.muze.websocket.pubsub.RoomEventPublisher;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
@@ -86,10 +87,10 @@ public class MuzeWebSocketHandler extends TextWebSocketHandler {
             ClockSyncService clockSyncService,
             SessionRegistry sessionRegistry,
             RoomEventPublisher roomEventPublisher,
-            @Autowired(required = false) RoomPresenceService roomPresenceService
+            ObjectProvider<RoomPresenceService> roomPresenceServiceProvider
     ) {
         this(objectMapper, roomService, clockSyncService, sessionRegistry,
-                roomEventPublisher, roomPresenceService, true);
+                roomEventPublisher, roomPresenceServiceProvider.getIfAvailable(), true);
     }
 
     MuzeWebSocketHandler(
