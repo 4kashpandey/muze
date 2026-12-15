@@ -9,6 +9,7 @@ public interface RoomRepository {
     Optional<Room> findById(String roomId);
     Collection<Room> findAll();
     void deleteById(String roomId);
+    void deleteById(String roomId, long expectedVersion);
     boolean existsById(String roomId);
 }
 

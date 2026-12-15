@@ -77,6 +77,20 @@ public class SessionRegistry {
         return Optional.ofNullable(sessionMap.get(sessionId));
     }
 
+    public boolean hasLocalUserInRoom(String roomId, String userId) {
+        Set<String> sIds = roomSessionsMap.get(roomId);
+        if (sIds == null || sIds.isEmpty()) {
+            return false;
+        }
+        for (String sId : sIds) {
+            SessionInfo info = sessionMap.get(sId);
+            if (info != null && userId.equals(info.userId()) && info.session().isOpen()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public void broadcastToRoom(String roomId, MuzeMessage message) {
         Set<String> sessionIds = roomSessionsMap.get(roomId);
         if (sessionIds == null || sessionIds.isEmpty()) {

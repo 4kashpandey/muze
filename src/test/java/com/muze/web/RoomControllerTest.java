@@ -4,6 +4,7 @@ import com.muze.domain.repository.InMemoryRoomRepository;
 import com.muze.service.ClockSyncService;
 import com.muze.service.RoomService;
 import com.muze.service.audius.AudiusService;
+import com.muze.service.lock.RoomLockTimeoutException;
 import com.muze.service.security.JwtAuthenticationFilter;
 import com.muze.web.dto.CreateRoomRequest;
 import com.muze.web.dto.RoomResponse;
@@ -107,5 +108,14 @@ class RoomControllerTest {
         assertEquals(HttpStatus.OK, response.getStatusCode());
         assertNotNull(response.getBody());
         assertFalse(response.getBody().isPublic());
+    }
+
+    @Test
+    @DisplayName("Lock timeout maps to HTTP 503 and null exception messages never trigger NPE")
+    void testLockTimeoutReturns503WithFallbackMessage() {
+        ResponseEntity<Map<String, String>> response = roomController.handleLockTimeout(new RoomLockTimeoutException(null));
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatusCode());
+        assertNotNull(response.getBody());
+        assertNotNull(response.getBody().get("error"));
     }
 }

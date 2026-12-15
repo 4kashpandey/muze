@@ -52,12 +52,12 @@ public class AuthController {
 
     @ExceptionHandler(BadCredentialsException.class)
     public ResponseEntity<Map<String, String>> handleBadCredentials(BadCredentialsException e) {
-        return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", e.getMessage()));
+        return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(errorBody(e.getMessage(), "Invalid credentials"));
     }
 
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<Map<String, String>> handleIllegalArgument(IllegalArgumentException e) {
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("error", e.getMessage()));
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errorBody(e.getMessage(), "Invalid request"));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
@@ -67,6 +67,10 @@ public class AuthController {
                 .filter(msg -> msg != null && !msg.isBlank())
                 .findFirst()
                 .orElse("Invalid input");
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("error", message));
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errorBody(message, "Invalid input"));
+    }
+
+    private static Map<String, String> errorBody(String message, String fallback) {
+        return Map.of("error", (message != null && !message.isBlank()) ? message : fallback);
     }
 }
