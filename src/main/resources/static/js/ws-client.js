@@ -191,7 +191,7 @@ class MuzeWebSocketClient {
         this.reconnectTimer = null;
         this.stopHeartbeat();
         if (this.socket) {
-            this.socket.close();
+            this.socket.close(1000, 'Client disconnected intentionally');
         }
     }
 

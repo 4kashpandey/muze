@@ -236,4 +236,92 @@ class MuzeWebSocketHandlerDisconnectTest {
         assertTrue(realRegistry.hasLocalUserInRoom("ROOM4", "host_1"));
         assertEquals(0, handler.getPendingDisconnectCount());
     }
+
+    @Test
+    @DisplayName("Unexpected WebSocket drop preserves Host membership during grace window and cancels cleanup on reconnect")
+    void testUnexpectedDisconnectUsesGracePeriodAndCancelsOnReconnect() {
+        RoomService roomService = mock(RoomService.class);
+        SessionRegistry sessionRegistry = mock(SessionRegistry.class);
+        WebSocketSession oldSession = mock(WebSocketSession.class);
+        when(oldSession.getId()).thenReturn("sess_drop");
+
+        SessionRegistry.SessionInfo info = new SessionRegistry.SessionInfo(
+                "sess_drop", "ROOM5", "host_1", "Akash", oldSession
+        );
+        when(sessionRegistry.unregister("sess_drop")).thenReturn(Optional.of(info));
+        when(sessionRegistry.hasLocalUserInRoom("ROOM5", "host_1")).thenReturn(false);
+
+        handler = new MuzeWebSocketHandler(
+                new ObjectMapper(),
+                roomService,
+                new ClockSyncService(new SimpleMeterRegistry()),
+                sessionRegistry,
+                false,
+                12_000L
+        );
+
+        // Non-1000 disconnect (e.g., proxy drop / network blip 1006)
+        handler.afterConnectionClosed(oldSession, CloseStatus.NO_CLOSE_FRAME);
+
+        // Must NOT remove host or delete room immediately; must retain pending cleanup inside grace window
+        verify(roomService, never()).leaveRoomWithRetry(anyString(), anyString());
+        assertEquals(1, handler.getPendingDisconnectCount());
+
+        // Early reconciliation before grace expires must NOT remove host
+        handler.reconcilePendingDisconnects();
+        verify(roomService, never()).leaveRoomWithRetry(anyString(), anyString());
+        assertEquals(1, handler.getPendingDisconnectCount());
+
+        // Host auto-reconnects within grace -> pending cleanup is cancelled cleanly
+        WebSocketSession reconnectSession = mock(WebSocketSession.class);
+        when(reconnectSession.getId()).thenReturn("sess_reconnect");
+        Map<String, Object> attrs = new HashMap<>();
+        attrs.put(MuzeHandshakeInterceptor.ATTR_ROOM_ID, "ROOM5");
+        attrs.put(MuzeHandshakeInterceptor.ATTR_USER_ID, "host_1");
+        attrs.put(MuzeHandshakeInterceptor.ATTR_USERNAME, "Akash");
+        attrs.put(MuzeHandshakeInterceptor.ATTR_IS_GUEST, false);
+        when(reconnectSession.getAttributes()).thenReturn(attrs);
+        when(roomService.getRoomOrThrow("ROOM5")).thenReturn(new Room("ROOM5", "Live", "host_1", "Akash", null));
+
+        handler.afterConnectionEstablished(reconnectSession);
+        assertEquals(0, handler.getPendingDisconnectCount());
+        verify(roomService, never()).leaveRoomWithRetry(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("Unexpected WebSocket drop prunes host once grace period expires without reconnect")
+    void testUnexpectedDisconnectCleansUpAfterGraceExpires() throws Exception {
+        RoomService roomService = mock(RoomService.class);
+        SessionRegistry sessionRegistry = mock(SessionRegistry.class);
+        WebSocketSession wsSession = mock(WebSocketSession.class);
+        when(wsSession.getId()).thenReturn("sess_expire");
+
+        SessionRegistry.SessionInfo info = new SessionRegistry.SessionInfo(
+                "sess_expire", "ROOM6", "host_1", "Akash", wsSession
+        );
+        when(sessionRegistry.unregister("sess_expire")).thenReturn(Optional.of(info));
+        when(sessionRegistry.hasLocalUserInRoom("ROOM6", "host_1")).thenReturn(false);
+        when(roomService.leaveRoomWithRetry("ROOM6", "host_1")).thenReturn(Optional.empty());
+        when(roomService.getRoom("ROOM6")).thenReturn(Optional.empty());
+
+        handler = new MuzeWebSocketHandler(
+                new ObjectMapper(),
+                roomService,
+                new ClockSyncService(new SimpleMeterRegistry()),
+                sessionRegistry,
+                false,
+                25L
+        );
+
+        handler.afterConnectionClosed(wsSession, CloseStatus.NO_CLOSE_FRAME);
+        verify(roomService, never()).leaveRoomWithRetry(anyString(), anyString());
+        assertEquals(1, handler.getPendingDisconnectCount());
+
+        Thread.sleep(50L);
+        handler.reconcilePendingDisconnects();
+
+        assertEquals(0, handler.getPendingDisconnectCount());
+        verify(roomService, times(1)).leaveRoomWithRetry("ROOM6", "host_1");
+        verify(sessionRegistry).closeRoomSessions(eq("ROOM6"), anyString());
+    }
 }

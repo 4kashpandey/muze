@@ -217,7 +217,7 @@ muze/
 │   │   ├── V2__create_playlists_tables.sql       # playlists & playlist_tracks tables
 │   │   └── V3__unique_playlist_track_position.sql# Unique constraint on (playlist_id, position)
 │   └── static/                                   # index.html, css/app.css, js/{app,ws-client,clock-sync,audio-drift-engine}.js
-├── src/test/java/com/muze/                       # 65 JUnit 5 unit & integration tests across 16 test suites
+├── src/test/java/com/muze/                       # 67 JUnit 5 unit & integration tests across 16 test suites
 ├── docs/images/                                  # UI preview assets
 ├── load-tests/
 │   └── ws-load-test.js                           # k6 WebSocket stress test (100 concurrent VUs)
@@ -337,7 +337,7 @@ REDIS_SSL=true   # if TLS is required by provider
 ./mvnw clean test --batch-mode
 ```
 
-The suite contains **65 JUnit 5 unit and integration tests** across **16 test classes**:
+The suite contains **67 JUnit 5 unit and integration tests** across **16 test classes**:
 
 | Test Class | Tests | Coverage |
 | :--- | :---: | :--- |
@@ -353,7 +353,7 @@ The suite contains **65 JUnit 5 unit and integration tests** across **16 test cl
 | `PlaylistIntegrationTest` | 3 | JWT auth (`401`), IDOR ownership isolation (`403`), URL validation, monotonic positions, batch room queuing, 50-track cap & atomic full-queue rejection |
 | `RoomServiceTest` | 9 | Authority enforcement, `1.5s` pre-roll buffer, queue limits, leader election, retry recovery & versioned delete |
 | `MuzeHandshakeInterceptorTest` | 6 | JWT enforcement, guest `userId` anti-spoofing, private passcodes, 404 check |
-| `MuzeWebSocketHandlerDisconnectTest` | 4 | Deferred disconnect retention on lock/CAS errors, reconnect guard, concurrent lifecycle fencing |
+| `MuzeWebSocketHandlerDisconnectTest` | 6 | Deferred disconnect retention on lock/CAS errors, reconnect guard, concurrent lifecycle fencing, 12s unexpected-drop grace window |
 | `MuzeWebSocketIntegrationTest` | 3 | Live `/ws` sync, clock probe, multi-client `COMMAND_PLAY` broadcast, `403` rejection |
 | `RedisStateAndLockTest` | 7 | Hashed snapshot round-trip, nanosecond join order, Lua CAS save/delete & absent-key rejection, lock unlock/timeout, Pub/Sub retry/dispatch, presence reconciliation, URL sanitization |
 | `MuzeApplicationTests` | 1 | Full Spring Boot application context startup with Flyway (`V1`–`V3`) & optional Redis disabled |
