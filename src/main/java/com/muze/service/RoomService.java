@@ -8,6 +8,7 @@ import com.muze.service.lock.LocalRoomLockManager;
 import com.muze.service.lock.RoomLockManager;
 import com.muze.service.lock.RoomLockTimeoutException;
 import com.muze.web.dto.ActiveRoomSummaryDto;
+import com.muze.websocket.dto.MuzeMessage;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
@@ -284,6 +285,70 @@ public class RoomService {
     }
 
     // --- Song Queue Operations ---
+
+    public record EnqueuePlaylistResult(
+            List<QueuedTrack> addedTracks,
+            int skippedCount,
+            boolean startedPlayback,
+            AnchorTimeline timeline,
+            int resultingQueueSize,
+            MuzeMessage syncMessage,
+            MuzeMessage queueMessage
+    ) {}
+
+    public EnqueuePlaylistResult enqueuePlaylist(
+            String roomId,
+            String userId,
+            String username,
+            List<TrackMetadata> tracks,
+            boolean autoplayFirst
+    ) {
+        if (tracks == null || tracks.isEmpty()) {
+            throw new IllegalArgumentException("Playlist is empty");
+        }
+        return roomLockManager.withRoomLock(roomId, () -> {
+            Room room = getRoomOrThrow(roomId);
+            if (room.getParticipant(userId).isEmpty()) {
+                throw new SecurityException("You must join the room before queuing a playlist.");
+            }
+            if (autoplayFirst) {
+                validateAuthority(room, userId, "STREAM_PLAYLIST");
+            }
+
+            List<TrackMetadata> toQueue = autoplayFirst ? tracks.subList(1, tracks.size()) : tracks;
+            // Pre-validate queue capacity BEFORE mutating currentTrack or AnchorTimeline
+            if (!toQueue.isEmpty() && room.getQueueSize() >= Room.MAX_QUEUE_SIZE) {
+                throw new IllegalStateException("Room queue limit reached (" + Room.MAX_QUEUE_SIZE + " tracks max)");
+            }
+
+            boolean started = false;
+            AnchorTimeline timeline = room.getTimeline();
+            long now = clockSyncService.getCurrentServerEpochMs();
+
+            if (autoplayFirst) {
+                TrackMetadata first = tracks.get(0);
+                timeline = room.selectTrack(first, now + TRACK_PREROLL_MS, true);
+                started = true;
+            }
+
+            List<QueuedTrack> added = Collections.emptyList();
+            if (!toQueue.isEmpty()) {
+                added = room.enqueueTracks(toQueue, username);
+            }
+
+            roomRepository.save(room);
+            commandProcessedCounter.increment();
+            int skipped = Math.max(0, toQueue.size() - added.size());
+
+            // Build outbound messages inside the room lock to guarantee revision/queue ordering
+            MuzeMessage syncMsg = started ? MuzeMessage.syncStateFromRoom(room, now) : null;
+            MuzeMessage queueMsg = MuzeMessage.queueUpdatedFromRoom(room);
+
+            log.info("Room [{}] user [{}] batch-queued {} tracks (startedPlayback={}, skipped={})",
+                    roomId, username, added.size(), started, skipped);
+            return new EnqueuePlaylistResult(added, skipped, started, timeline, room.getQueueSize(), syncMsg, queueMsg);
+        });
+    }
 
     public QueuedTrack enqueueTrack(String roomId, String userId, TrackMetadata track, String username) {
         return roomLockManager.withRoomLock(roomId, () -> {

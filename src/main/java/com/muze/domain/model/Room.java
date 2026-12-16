@@ -397,8 +397,39 @@ public class Room {
         if (trackQueue.size() >= MAX_QUEUE_SIZE) {
             throw new IllegalStateException("Room queue limit reached (" + MAX_QUEUE_SIZE + " tracks max)");
         }
+        QueuedTrack item = buildQueuedTrack(track, addedByUsername);
+        trackQueue.add(item);
+        return item;
+    }
+
+    /**
+     * Appends up to remaining queue capacity from a batch of tracks atomically.
+     */
+    public synchronized List<QueuedTrack> enqueueTracks(List<TrackMetadata> tracks, String addedByUsername) {
+        if (tracks == null || tracks.isEmpty()) {
+            return Collections.emptyList();
+        }
+        int remaining = MAX_QUEUE_SIZE - trackQueue.size();
+        if (remaining <= 0) {
+            throw new IllegalStateException("Room queue limit reached (" + MAX_QUEUE_SIZE + " tracks max)");
+        }
+        List<QueuedTrack> added = new ArrayList<>();
+        for (TrackMetadata track : tracks) {
+            if (track == null) {
+                continue;
+            }
+            if (added.size() >= remaining) {
+                break;
+            }
+            added.add(buildQueuedTrack(track, addedByUsername));
+        }
+        trackQueue.addAll(added);
+        return Collections.unmodifiableList(added);
+    }
+
+    private static QueuedTrack buildQueuedTrack(TrackMetadata track, String addedByUsername) {
         String queueId = "q_" + UUID.randomUUID().toString().substring(0, 8);
-        QueuedTrack item = new QueuedTrack(
+        return new QueuedTrack(
                 queueId,
                 track.id(),
                 track.effectiveStreamUrl(),
@@ -408,8 +439,6 @@ public class Room {
                 track.durationMs(),
                 (addedByUsername != null && !addedByUsername.isBlank()) ? addedByUsername : "Listener"
         );
-        trackQueue.add(item);
-        return item;
     }
 
     /**
