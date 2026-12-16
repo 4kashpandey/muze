@@ -325,7 +325,8 @@
                         <span id="playlists-count-badge" class="count-badge">0 playlists</span>
                     </div>
                     <div class="playlist-create-inline">
-                        <input type="text" id="input-new-playlist-name" placeholder="New playlist name..." maxlength="80" autocomplete="off">
+                        <label for="input-new-playlist-name" class="sr-only">New playlist name</label>
+                        <input type="text" id="input-new-playlist-name" aria-label="New playlist name" placeholder="New playlist name..." maxlength="80" autocomplete="off">
                         <button id="btn-create-playlist" class="btn btn-primary btn-sm" type="button">+ Create</button>
                     </div>
                 </div>
@@ -592,7 +593,8 @@
             <div class="modal-body">
                 <p id="save-track-label" class="modal-desc"></p>
                 <div class="playlist-quick-create">
-                    <input type="text" id="input-quick-playlist-name" placeholder="Create & save to new playlist..." maxlength="80" autocomplete="off">
+                    <label for="input-quick-playlist-name" class="sr-only">New playlist name</label>
+                    <input type="text" id="input-quick-playlist-name" aria-label="Create and save to new playlist" placeholder="Create & save to new playlist..." maxlength="80" autocomplete="off">
                     <button id="btn-quick-create-save" class="btn btn-primary btn-sm" type="button">Save</button>
                 </div>
                 <div id="save-playlist-choices" class="playlist-choice-list"></div>

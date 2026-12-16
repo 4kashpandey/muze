@@ -345,9 +345,13 @@ public class RoomService {
             MuzeMessage queueMsg = MuzeMessage.queueUpdatedFromRoom(room);
 
             log.info("Room [{}] user [{}] batch-queued {} tracks (startedPlayback={}, skipped={})",
-                    roomId, username, added.size(), started, skipped);
+                    sanitizeForLog(room.getRoomId()), sanitizeForLog(username), added.size(), started, skipped);
             return new EnqueuePlaylistResult(added, skipped, started, timeline, room.getQueueSize(), syncMsg, queueMsg);
         });
+    }
+
+    private static String sanitizeForLog(String value) {
+        return value == null ? "" : value.replaceAll("[\\r\\n\\t\\p{Cntrl}]", "_");
     }
 
     public QueuedTrack enqueueTrack(String roomId, String userId, TrackMetadata track, String username) {

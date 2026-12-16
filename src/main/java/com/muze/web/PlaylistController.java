@@ -23,7 +23,6 @@ import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/v1/playlists")
-@CrossOrigin(origins = "*")
 public class PlaylistController {
 
     private final PlaylistService playlistService;

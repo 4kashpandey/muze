@@ -168,7 +168,9 @@ public class RoomController {
             ));
         }
 
-        String normalizedRoomId = roomId.trim().toUpperCase();
+        String normalizedRoomId = (roomId != null)
+                ? roomId.trim().replaceAll("[^A-Za-z0-9_-]", "").toUpperCase()
+                : "";
         List<TrackMetadata> tracks = playlistService.getTracksForRoomQueue(userUuid, playlistId);
         RoomService.EnqueuePlaylistResult result = roomService.enqueuePlaylist(
                 normalizedRoomId,
