@@ -57,8 +57,12 @@ class ClockSyncManager {
         const theta = tServerEstAtT1 - t1;
 
         this.probeSamples.push({ rtt, theta });
+        if (this.probeSamples.length > 15) {
+            this.probeSamples.shift();
+        }
 
         if (this.probeSamples.length >= 3) {
+            const wasCalibrated = this.isCalibrated;
             // Sort by RTT ascending — minimum RTT exhibits closest symmetric route
             const sorted = [...this.probeSamples].sort((a, b) => a.rtt - b.rtt);
             const best = sorted[0];
@@ -67,7 +71,7 @@ class ClockSyncManager {
             this.clockOffsetMs = Math.round(best.theta);
             this.isCalibrated = true;
 
-            this.notifyListeners();
+            this.notifyListeners(!wasCalibrated);
         }
     }
 
@@ -91,11 +95,12 @@ class ClockSyncManager {
         }
     }
 
-    notifyListeners() {
+    notifyListeners(justCalibrated = false) {
         const state = {
             offsetMs: this.clockOffsetMs,
             rttMs: this.lastRttMs,
-            isCalibrated: this.isCalibrated
+            isCalibrated: this.isCalibrated,
+            justCalibrated: justCalibrated
         };
         this.listeners.forEach(fn => {
             try { fn(state); } catch (e) { console.error(e); }

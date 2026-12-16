@@ -22,6 +22,9 @@ class AudioDriftEngine {
         this.lastHardSnapTime = 0; // Cooldown timer for hard snaps
         this.syncState = 'IDLE'; // 'IN_SYNC', 'SOFT_NUDGE', 'HARD_SNAP'
         this.isUserInteracted = false;
+        this.pendingInitialSeek = false;
+        this.isPrerollMuted = false;
+        this.prerollTimer = null;
 
         this.driftLoopInterval = null;
         this.listeners = [];
@@ -34,8 +37,23 @@ class AudioDriftEngine {
             this.isUserInteracted = true;
         });
 
+        this.audio.addEventListener('loadedmetadata', () => {
+            if (this.pendingInitialSeek && this.status === 'PLAYING' && this.currentTrackUrl) {
+                this.pendingInitialSeek = false;
+                if (!this.isInPreroll()) {
+                    const targetSeconds = Math.max(0, this.calculateTargetPositionMs() / 1000);
+                    this.audio.currentTime = targetSeconds;
+                    this.lastHardSnapTime = 0;
+                }
+            }
+        });
+
         this.audio.addEventListener('error', (e) => {
-            console.error('Audio stream element notice:', e);
+            console.error('Audio stream element notice:', this.audio.error || e);
+            if (this.currentTrackUrl) {
+                this.syncState = 'STREAM_ERROR';
+                this.notifyTelemetry(false);
+            }
         });
     }
 
@@ -45,8 +63,23 @@ class AudioDriftEngine {
 
     setIsHost(isHost) {
         this.isHost = !!isHost;
-        if (this.isHost) {
-            this.audio.playbackRate = 1.0;
+    }
+
+    isInPreroll() {
+        if (this.status !== 'PLAYING' || this.anchorPositionMs !== 0 || !this.anchorServerTimeMs) {
+            return false;
+        }
+        return this.clockSync.getVirtualServerTimeMs() < this.anchorServerTimeMs;
+    }
+
+    clearPrerollHold() {
+        if (this.prerollTimer) {
+            clearTimeout(this.prerollTimer);
+            this.prerollTimer = null;
+        }
+        if (this.isPrerollMuted) {
+            this.audio.muted = false;
+            this.isPrerollMuted = false;
         }
     }
 
@@ -58,11 +91,14 @@ class AudioDriftEngine {
         this.anchorServerTimeMs = msg.anchorServerTimeMs || 0;
         this.basePlaybackRate = msg.playbackRate || 1.0;
 
+        this.clearPrerollHold();
+
         if (isNewTrack) {
+            this.pendingInitialSeek = false;
             if (this.currentTrackUrl) {
                 this.audio.src = this.currentTrackUrl;
                 this.audio.load();
-                this.lastHardSnapTime = Date.now();
+                this.lastHardSnapTime = 0;
             } else {
                 this.audio.pause();
                 this.audio.removeAttribute('src');
@@ -71,26 +107,56 @@ class AudioDriftEngine {
         }
 
         if (this.status === 'PLAYING' && this.currentTrackUrl) {
+            const nowServer = this.clockSync.getVirtualServerTimeMs();
             const targetMs = this.calculateTargetPositionMs();
             const targetSeconds = Math.max(0, targetMs / 1000);
 
-            // Align position once on initial state receive if significantly off (> 400ms)
-            if (this.audio.paused || Math.abs((this.audio.currentTime * 1000) - targetMs) > 400) {
+            if (this.isInPreroll()) {
+                // Mute and hold cleanly at 0:00 until exact anchorServerTimeMs arrives (both Host & Listeners)
+                this.isPrerollMuted = true;
+                this.audio.muted = true;
+                if (this.audio.readyState >= 1) {
+                    this.audio.currentTime = 0;
+                }
+                const delayMs = Math.max(0, this.anchorServerTimeMs - nowServer);
+                this.prerollTimer = setTimeout(() => {
+                    this.prerollTimer = null;
+                    if (this.status === 'PLAYING' && this.currentTrackUrl) {
+                        if (this.isPrerollMuted) {
+                            this.audio.muted = false;
+                            this.isPrerollMuted = false;
+                        }
+                        if (this.audio.readyState >= 1) {
+                            this.audio.currentTime = 0;
+                        }
+                        this.lastHardSnapTime = Date.now();
+                    }
+                }, delayMs);
+            } else if (this.audio.readyState < 1) {
+                // Defer seek until stream metadata loads; setting currentTime before readyState >= 1 is ignored
+                this.pendingInitialSeek = true;
+            } else if (this.audio.paused || Math.abs((this.audio.currentTime * 1000) - targetMs) > 400) {
                 this.audio.currentTime = targetSeconds;
                 this.lastHardSnapTime = Date.now();
             }
 
             const playPromise = this.audio.play();
             if (playPromise !== undefined) {
-                playPromise.catch(err => {
-                    console.warn("Autoplay deferred until user interaction:", err.message);
-                    this.notifyTelemetry(true);
-                });
+                playPromise
+                    .then(() => {
+                        this.notifyTelemetry(false);
+                    })
+                    .catch(err => {
+                        console.warn("Autoplay deferred until user interaction:", err.message);
+                        this.clearPrerollHold();
+                        this.notifyTelemetry(true);
+                    });
             }
 
             this.startDriftLoop();
         } else {
             // PAUSED / STOPPED or NO TRACK LOADED
+            this.pendingInitialSeek = false;
             this.audio.pause();
             this.audio.playbackRate = 1.0;
             const targetSeconds = Math.max(0, this.anchorPositionMs / 1000);
@@ -99,8 +165,54 @@ class AudioDriftEngine {
             }
             this.stopDriftLoop();
             this.syncState = 'PAUSED';
+            this.lastDeltaMs = 0;
             this.notifyTelemetry(false);
         }
+    }
+
+    onClockCalibrated() {
+        if (this.status === 'PLAYING' && this.currentTrackUrl) {
+            this.lastHardSnapTime = 0;
+            this.evaluateDrift();
+        }
+    }
+
+    resumeFromUserGesture() {
+        this.isUserInteracted = true;
+        if (!this.currentTrackUrl) {
+            return Promise.resolve(false);
+        }
+        if (!this.audio.src || this.audio.error) {
+            this.audio.src = this.currentTrackUrl;
+            this.audio.load();
+        }
+
+        if (this.isInPreroll()) {
+            this.isPrerollMuted = true;
+            this.audio.muted = true;
+        } else {
+            this.audio.muted = false;
+            this.isPrerollMuted = false;
+            const targetSeconds = Math.max(0, this.calculateTargetPositionMs() / 1000);
+            if (this.audio.readyState >= 1) {
+                this.audio.currentTime = targetSeconds;
+            } else {
+                this.pendingInitialSeek = true;
+            }
+        }
+
+        this.lastHardSnapTime = 0;
+        const playPromise = this.audio.play();
+        if (playPromise === undefined) {
+            this.startDriftLoop();
+            this.notifyTelemetry(false);
+            return Promise.resolve(true);
+        }
+        return playPromise.then(() => {
+            this.startDriftLoop();
+            this.notifyTelemetry(false);
+            return true;
+        });
     }
 
     calculateTargetPositionMs() {
@@ -133,31 +245,24 @@ class AudioDriftEngine {
             return;
         }
 
-        // Host is the master reference: never snap or nudge host's audio
-        if (this.isHost) {
-            this.syncState = 'IN_SYNC';
-            if (this.audio.playbackRate !== 1.0) {
-                this.audio.playbackRate = 1.0;
-            }
-            this.notifyTelemetry(false);
-            return;
-        }
-
         // Guard: If audio is currently seeking or still buffering chunks from network, DO NOT seek
         if (this.audio.seeking || this.audio.readyState < 3) {
             return;
         }
 
-        // Pre-roll hold: if track start timestamp is still in the future, hold cleanly at 0:00
-        const nowServer = this.clockSync.getVirtualServerTimeMs();
-        if (this.anchorPositionMs === 0 && nowServer < this.anchorServerTimeMs) {
-            if (this.audio.currentTime > 0.15) {
+        // Pre-roll hold for BOTH Host and Listeners: keep muted at 0:00 until anchorServerTimeMs
+        if (this.isInPreroll()) {
+            if (this.audio.currentTime > 0.05) {
                 this.audio.currentTime = 0;
             }
             this.syncState = 'IN_SYNC';
             this.lastDeltaMs = 0;
             this.notifyTelemetry(false);
             return;
+        }
+        if (this.isPrerollMuted) {
+            this.audio.muted = false;
+            this.isPrerollMuted = false;
         }
 
         const targetMs = this.calculateTargetPositionMs();
@@ -167,7 +272,7 @@ class AudioDriftEngine {
 
         const absDelta = Math.abs(delta);
 
-        if (absDelta < 50) {
+        if (absDelta < 40) {
             this.syncState = 'IN_SYNC';
             if (this.audio.playbackRate !== 1.0) {
                 this.audio.playbackRate = 1.0;

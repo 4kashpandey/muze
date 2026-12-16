@@ -672,13 +672,21 @@ document.addEventListener('DOMContentLoaded', () => {
             wsClient.disconnect();
             wsClient = null;
         }
+        if (clockSync) {
+            clockSync.stopPeriodicSync();
+            clockSync = null;
+        }
         if (driftEngine) {
+            driftEngine.clearPrerollHold();
             driftEngine.stopDriftLoop();
+            driftEngine.currentTrackUrl = null;
             if (driftEngine.audio) {
                 driftEngine.audio.pause();
-                driftEngine.audio.src = '';
+                driftEngine.audio.removeAttribute('src');
+                driftEngine.audio.load();
             }
         }
+        autoplayNotice.classList.add('hidden');
         currentUser.roomId = null;
         currentUser.roomPasscode = null;
         currentUser.isPublic = true;
@@ -731,6 +739,9 @@ document.addEventListener('DOMContentLoaded', () => {
         clockSync.onCalibrationUpdate((cal) => {
             hudRtt.textContent = `${cal.rttMs} ms`;
             hudOffset.textContent = `${cal.offsetMs > 0 ? '+' : ''}${cal.offsetMs} ms`;
+            if (cal.justCalibrated && driftEngine) {
+                driftEngine.onClockCalibrated();
+            }
         });
 
         driftEngine.onTelemetryUpdate((tel) => {
@@ -919,7 +930,7 @@ document.addEventListener('DOMContentLoaded', () => {
     function updateSyncBadge(state, deltaMs) {
         hudStatus.className = 'hud-pill';
         if (state === 'IN_SYNC') {
-            hudStatus.textContent = 'IN-SYNC (<25ms)';
+            hudStatus.textContent = `IN-SYNC (${Math.abs(deltaMs)}ms)`;
             hudStatus.classList.add('pill-green');
         } else if (state === 'SOFT_NUDGE') {
             hudStatus.textContent = `NUDGE (Δ ${deltaMs}ms)`;
@@ -1004,11 +1015,16 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     btnUnmute.addEventListener('click', () => {
-        if (driftEngine && driftEngine.audio) {
-            driftEngine.audio.play().then(() => {
-                autoplayNotice.classList.add('hidden');
+        if (!driftEngine) return;
+        driftEngine.resumeFromUserGesture()
+            .then((started) => {
+                if (started || !driftEngine.currentTrackUrl) {
+                    autoplayNotice.classList.add('hidden');
+                }
+            })
+            .catch((err) => {
+                console.warn('Manual unmute/playback retry failed:', err && err.message ? err.message : err);
             });
-        }
     });
 
     // --- Music Catalog & Search ---
